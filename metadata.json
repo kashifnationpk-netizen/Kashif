@@ -1,0 +1,6 @@
+{
+  "name": "NetBill — ISP Billing & Customer Manager",
+  "description": "Mobile-first internet connection billing, panel balance, and customer management app with Solo and Partnership modes, auto Buy Cost calculation, WhatsApp shortcuts, and CSV/Google Sheets import and export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

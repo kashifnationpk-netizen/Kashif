@@ -1,0 +1,76 @@
+import type { AppData } from '../types/billing';
+import { createDefaultSettings, createInitialAppData } from './defaults';
+
+const STORAGE_KEY = 'netbill_isp_data_v1';
+
+export function loadAppData(): AppData {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return createInitialAppData();
+    }
+    const parsed = JSON.parse(raw) as Partial<AppData>;
+    const defaults = createDefaultSettings();
+
+    const settings = {
+      ...defaults,
+      ...(parsed.settings ?? {}),
+      partners:
+        Array.isArray(parsed.settings?.partners) && parsed.settings.partners.length > 0
+          ? parsed.settings.partners
+          : defaults.partners,
+      packages:
+        Array.isArray(parsed.settings?.packages) && parsed.settings.packages.length > 0
+          ? parsed.settings.packages
+          : defaults.packages,
+      openingBalance:
+        typeof parsed.settings?.openingBalance === 'number' &&
+        Number.isFinite(parsed.settings.openingBalance)
+          ? parsed.settings.openingBalance
+          : defaults.openingBalance,
+      setupComplete: Boolean(parsed.settings?.setupComplete),
+    };
+
+    const customers = Array.isArray(parsed.customers)
+      ? parsed.customers.map((c) => ({
+          ...c,
+          phone: String(c.phone ?? ''),
+          paid: Number(c.paid) || 0,
+          pending: Number(c.pending) || 0,
+          topUp: Number(c.topUp) || 0,
+        }))
+      : [];
+
+    const activityLog = Array.isArray(parsed.activityLog)
+      ? parsed.activityLog
+      : [];
+
+    return { settings, customers, activityLog };
+  } catch {
+    return createInitialAppData();
+  }
+}
+
+export function saveAppData(data: AppData): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Storage full or unavailable
+  }
+}
+
+export function downloadTextFile(
+  filename: string,
+  content: string,
+  mimeType: string
+): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

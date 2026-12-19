@@ -1,0 +1,154 @@
+export type AccountMode = 'solo' | 'partnership';
+
+export type PaymentMethod = 'Easypaisa' | 'JazzCash' | 'Raast' | 'Cash';
+
+export type CustomerType = 'Regular' | 'New' | 'Change' | 'Free';
+
+export interface PackageConfig {
+  id: string;
+  name: string;
+  buyCost: number;
+}
+
+export interface PartnerConfig {
+  id: string;
+  name: string;
+}
+
+export interface ActorInfo {
+  name: string;
+  email?: string;
+  role: 'owner' | 'partner' | 'local';
+}
+
+export interface SharedPartnerMember {
+  id: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  permissionId?: string;
+  role: 'editor';
+  accessStatus: 'shared' | 'pending-email';
+  addedAt: string;
+  addedBy: string;
+}
+
+export type ActivityAction =
+  | 'add_customer'
+  | 'edit_customer'
+  | 'mark_paid'
+  | 'delete_customer'
+  | 'add_topup'
+  | 'update_opening_balance'
+  | 'update_settings'
+  | 'update_packages'
+  | 'update_partners'
+  | 'import_data'
+  | 'clear_data'
+  | 'restore_backup'
+  | 'share_access'
+  | 'revoke_access'
+  | 'sync_push'
+  | 'sync_pull';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  actorName: string;
+  actorEmail?: string;
+  actorRole: ActorInfo['role'];
+  action: ActivityAction;
+  target: string;
+  details: string;
+}
+
+export interface CustomerRecord {
+  uid: string;
+  connectionId: string;
+  name: string;
+  packageName: string;
+  paid: number;
+  pending: number;
+  method: PaymentMethod;
+  collectedBy: string;
+  type: CustomerType;
+  dateTime: string;
+  phone: string;
+  note: string;
+  topUp: number;
+  createdAt: number;
+  lastModifiedBy?: string;
+  lastModifiedAt?: string;
+}
+
+export interface SyncMeta {
+  driveFileId?: string;
+  driveFileName?: string;
+  primaryOwnerEmail?: string;
+  primaryOwnerName?: string;
+  lastSyncedAt?: string;
+  remoteModifiedTime?: string;
+}
+
+export interface AppSettings {
+  businessName: string;
+  mode: AccountMode;
+  partners: PartnerConfig[];
+  packages: PackageConfig[];
+  openingBalance: number;
+  setupComplete: boolean;
+  activeLocalActor?: string;
+  sharedPartners?: SharedPartnerMember[];
+  syncMeta?: SyncMeta;
+}
+
+export interface AppData {
+  settings: AppSettings;
+  customers: CustomerRecord[];
+  activityLog: ActivityLogEntry[];
+}
+
+export type ActiveTab = 'overview' | 'customers' | 'activity' | 'import' | 'settings';
+
+export type StatusFilter = 'all' | 'Paid' | 'Pending' | 'New' | 'Change' | 'Free';
+
+export interface CustomerFilterState {
+  search: string;
+  status: StatusFilter;
+  method: 'all' | PaymentMethod;
+  partner: 'all' | string;
+  sortBy: 'default' | 'name' | 'pending-desc' | 'paid-desc' | 'id';
+}
+
+export interface BucketSummary {
+  count: number;
+  amount: number;
+}
+
+export interface PartnerSummary {
+  name: string;
+  usersCount: number;
+  collected: number;
+  pending: number;
+}
+
+export interface DashboardSummary {
+  totalUsers: number;
+  totalCollected: number;
+  totalPending: number;
+  billing: {
+    paid: BucketSummary;
+    pending: BucketSummary;
+    new: BucketSummary;
+    change: BucketSummary;
+    free: BucketSummary;
+  };
+  methods: Record<PaymentMethod, BucketSummary>;
+  partners: PartnerSummary[];
+  panel: {
+    openingBalance: number;
+    totalTopUp: number;
+    usedBuyCost: number;
+    currentBalance: number;
+  };
+}
