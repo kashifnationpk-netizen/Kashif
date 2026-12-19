@@ -44,6 +44,7 @@ import { createSeedCustomers } from './utils/defaults';
 import { loadAppData, saveAppData } from './utils/storage';
 import {
   clearCachedGoogleToken,
+  formatGoogleAuthError,
   getGoogleAccessToken,
   initGoogleAuth,
   signInWithGoogle,
@@ -149,13 +150,19 @@ export default function App() {
 
   useEffect(() => {
     return initGoogleAuth(
-      (user) => {
+      (user, token) => {
         setGoogleUser(user);
+        setSyncError(null);
+        refreshAccessibleFiles(token);
       },
       () => {
         setGoogleUser(null);
+      },
+      (errMessage) => {
+        setSyncError(errMessage);
       }
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const showToast = (message: string) => setToast(message);
@@ -258,7 +265,12 @@ export default function App() {
     setIsGoogleSigningIn(true);
     setSyncError(null);
     try {
-      const { user, accessToken } = await signInWithGoogle();
+      const signInResult = await signInWithGoogle();
+      if (!signInResult) {
+        // Redirect flow started on standalone mobile app
+        return;
+      }
+      const { user, accessToken } = signInResult;
       setGoogleUser(user);
       setActiveTab('settings');
 
@@ -317,8 +329,8 @@ export default function App() {
 
       await refreshAccessibleFiles(accessToken);
       showToast(`Signed in as ${user.displayName || user.email}.`);
-    } catch {
-      setSyncError('Sign-in was cancelled or blocked. Allow pop-ups and try again.');
+    } catch (err) {
+      setSyncError(formatGoogleAuthError(err));
     } finally {
       setIsGoogleSigningIn(false);
     }
