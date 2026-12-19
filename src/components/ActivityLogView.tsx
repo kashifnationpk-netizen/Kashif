@@ -34,7 +34,13 @@ function matchesCategory(action: ActivityAction, category: ActivityCategory): bo
       action === 'import_data'
     );
   }
-  if (category === 'deletes') return action === 'delete_customer' || action === 'clear_data';
+  if (category === 'deletes') {
+    return (
+      action === 'delete_customer' ||
+      action === 'clear_data' ||
+      action === 'delete_archive'
+    );
+  }
   if (category === 'team') {
     return (
       action === 'share_access' ||
@@ -45,15 +51,23 @@ function matchesCategory(action: ActivityAction, category: ActivityCategory): bo
       action === 'update_opening_balance' ||
       action === 'restore_backup' ||
       action === 'sync_push' ||
-      action === 'sync_pull'
+      action === 'sync_pull' ||
+      action === 'close_month'
     );
   }
   return true;
 }
 
 function getActionTone(action: ActivityAction): string {
-  if (action === 'mark_paid' || action === 'add_topup') return 'text-emerald-700';
-  if (action === 'delete_customer' || action === 'clear_data' || action === 'revoke_access') {
+  if (action === 'mark_paid' || action === 'add_topup' || action === 'close_month') {
+    return 'text-emerald-700';
+  }
+  if (
+    action === 'delete_customer' ||
+    action === 'clear_data' ||
+    action === 'revoke_access' ||
+    action === 'delete_archive'
+  ) {
     return 'text-rose-700';
   }
   if (action === 'add_customer' || action === 'share_access') return 'text-sky-700';

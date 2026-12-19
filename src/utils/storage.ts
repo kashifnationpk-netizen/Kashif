@@ -28,6 +28,12 @@ export function loadAppData(): AppData {
         Number.isFinite(parsed.settings.openingBalance)
           ? parsed.settings.openingBalance
           : defaults.openingBalance,
+      billingCycleExpiryDay:
+        typeof parsed.settings?.billingCycleExpiryDay === 'number' &&
+        parsed.settings.billingCycleExpiryDay >= 1 &&
+        parsed.settings.billingCycleExpiryDay <= 28
+          ? Math.round(parsed.settings.billingCycleExpiryDay)
+          : 9,
       setupComplete: Boolean(parsed.settings?.setupComplete),
     };
 
@@ -45,7 +51,11 @@ export function loadAppData(): AppData {
       ? parsed.activityLog
       : [];
 
-    return { settings, customers, activityLog };
+    const monthlyArchives = Array.isArray(parsed.monthlyArchives)
+      ? parsed.monthlyArchives
+      : [];
+
+    return { settings, customers, activityLog, monthlyArchives };
   } catch {
     return createInitialAppData();
   }

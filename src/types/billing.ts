@@ -49,7 +49,9 @@ export type ActivityAction =
   | 'share_access'
   | 'revoke_access'
   | 'sync_push'
-  | 'sync_pull';
+  | 'sync_pull'
+  | 'close_month'
+  | 'delete_archive';
 
 export interface ActivityLogEntry {
   id: string;
@@ -97,18 +99,36 @@ export interface AppSettings {
   packages: PackageConfig[];
   openingBalance: number;
   setupComplete: boolean;
+  billingCycleExpiryDay?: number;
   activeLocalActor?: string;
   sharedPartners?: SharedPartnerMember[];
   syncMeta?: SyncMeta;
+}
+
+export interface MonthlyArchiveRecord {
+  id: string;
+  label: string;
+  year: number;
+  monthIndex: number; // 0-based (0 = Jan ... 11 = Dec) of expiry month
+  startDate: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD
+  closedAt: string; // ISO timestamp
+  closedBy: string;
+  mode: AccountMode;
+  openingBalance: number;
+  closingBalance: number;
+  summary: DashboardSummary;
+  customers: CustomerRecord[];
 }
 
 export interface AppData {
   settings: AppSettings;
   customers: CustomerRecord[];
   activityLog: ActivityLogEntry[];
+  monthlyArchives?: MonthlyArchiveRecord[];
 }
 
-export type ActiveTab = 'overview' | 'customers' | 'activity' | 'import' | 'settings';
+export type ActiveTab = 'overview' | 'customers' | 'months' | 'activity' | 'import' | 'settings';
 
 export type StatusFilter = 'all' | 'Paid' | 'Pending' | 'New' | 'Change' | 'Free';
 

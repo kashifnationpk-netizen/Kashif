@@ -14,6 +14,7 @@ interface SettingsViewProps {
   onLoadDemoData: () => void;
   onClearAllCustomers: () => void;
   onOpenSetupWizard: () => void;
+  onOpenMonthHistory: () => void;
   onToast: (message: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function SettingsView({
   onLoadDemoData,
   onClearAllCustomers,
   onOpenSetupWizard,
+  onOpenMonthHistory,
   onToast,
 }: SettingsViewProps) {
   const [newPartnerName, setNewPartnerName] = useState('');
@@ -219,8 +221,8 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Business & Opening Balance */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Business, Opening Balance & Monthly Expiry Rule */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div>
           <label htmlFor="settings-business-name" className="block text-sm font-medium text-slate-700 mb-1.5">
             Business Name
@@ -257,6 +259,40 @@ export function SettingsView({
           <p className="text-[11px] text-slate-400 mt-1">
             Current value: {formatPKR(settings.openingBalance)}
           </p>
+        </div>
+
+        <div>
+          <label htmlFor="settings-expiry-day" className="block text-sm font-medium text-slate-700 mb-1.5">
+            Month-End Expiry Day
+          </label>
+          <input
+            id="settings-expiry-day"
+            type="number"
+            min="1"
+            max="28"
+            inputMode="numeric"
+            value={settings.billingCycleExpiryDay ?? 9}
+            onChange={(e) => {
+              const raw = Math.round(Number(e.target.value) || 9);
+              const clamped = Math.min(28, Math.max(1, raw));
+              onUpdateSettings(
+                { ...settings, billingCycleExpiryDay: clamped },
+                {
+                  action: 'update_settings',
+                  target: 'Billing Cycle Expiry',
+                  details: `Set monthly expiry day to ${clamped}`,
+                }
+              );
+            }}
+            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+          />
+          <button
+            type="button"
+            onClick={onOpenMonthHistory}
+            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 mt-1 cursor-pointer"
+          >
+            Open Month Calendar & Archive
+          </button>
         </div>
       </section>
 

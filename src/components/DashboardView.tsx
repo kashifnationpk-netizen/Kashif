@@ -6,6 +6,7 @@ import {
   Phone,
   Plus,
   MessageCircle,
+  Calendar,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -23,10 +24,18 @@ import {
 } from '../utils/billing';
 import { PAYMENT_METHODS } from '../utils/defaults';
 
+import {
+  formatDayMonth,
+  getOrdinalDay,
+  type BillingCycleWindow,
+} from '../utils/months';
+
 interface DashboardViewProps {
   summary: DashboardSummary;
   settings: AppSettings;
   customers: CustomerRecord[];
+  currentCycle: BillingCycleWindow;
+  archivedMonthsCount: number;
   onQuickFilter: (status: StatusFilter, method?: 'all' | PaymentMethod, partner?: string) => void;
   onUpdateOpeningBalance: (val: number) => void;
   onOpenTopUp: () => void;
@@ -34,12 +43,16 @@ interface DashboardViewProps {
   onEditCustomer: (customer: CustomerRecord) => void;
   onMarkPaid: (customer: CustomerRecord) => void;
   onViewAllCustomers: () => void;
+  onOpenMonthHistory: () => void;
+  onOpenCloseMonth: () => void;
 }
 
 export function DashboardView({
   summary,
   settings,
   customers,
+  currentCycle,
+  archivedMonthsCount,
   onQuickFilter,
   onUpdateOpeningBalance,
   onOpenTopUp,
@@ -47,6 +60,8 @@ export function DashboardView({
   onEditCustomer,
   onMarkPaid,
   onViewAllCustomers,
+  onOpenMonthHistory,
+  onOpenCloseMonth,
 }: DashboardViewProps) {
   const [editingOpening, setEditingOpening] = useState(false);
   const [openingDraft, setOpeningDraft] = useState(String(summary.panel.openingBalance));
@@ -91,6 +106,61 @@ export function DashboardView({
           Add Customer
         </button>
       </div>
+
+      {/* Billing Cycle & Month-End Bar */}
+      <section
+        aria-label="Current billing cycle"
+        className={`border rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          currentCycle.isDueSoon
+            ? 'bg-amber-50/70 border-amber-200'
+            : 'bg-white border-slate-200'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center shrink-0 mt-0.5">
+            <Calendar className="w-4 h-4 text-slate-700" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900">
+              {currentCycle.label} Cycle
+              <span aria-hidden="true" className="mx-1.5 text-slate-300 font-normal">·</span>
+              <span className="font-mono font-medium text-slate-600 text-xs">
+                {formatDayMonth(currentCycle.startDate)} → {formatDayMonth(currentCycle.expiryDate)}
+              </span>
+            </p>
+            <p
+              className={`text-xs mt-0.5 ${
+                currentCycle.isDueSoon ? 'text-amber-800 font-medium' : 'text-slate-500'
+              }`}
+            >
+              {currentCycle.isDueToday
+                ? `Expires today (${getOrdinalDay(currentCycle.expiryDay)}) — close month to save archive`
+                : `Expires ${getOrdinalDay(currentCycle.expiryDay)} · ${currentCycle.daysLeft} ${currentCycle.daysLeft === 1 ? 'day' : 'days'} left`}
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              <span>
+                {archivedMonthsCount} saved {archivedMonthsCount === 1 ? 'month' : 'months'}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenMonthHistory}
+            className="flex-1 sm:flex-none min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+          >
+            Month History
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCloseMonth}
+            className="flex-1 sm:flex-none min-h-[38px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            Close Month
+          </button>
+        </div>
+      </section>
 
       {/* Top Focal Row: Panel Balance + Collection */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">

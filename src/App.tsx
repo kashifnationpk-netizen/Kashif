@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   Settings as SettingsIcon,
   Plus,
+  Calendar,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -34,6 +35,11 @@ import {
   createActivityEntry,
   describeCustomerDiff,
 } from './utils/activity';
+import {
+  createMonthlyArchive,
+  getBillingCycleWindow,
+  prepareNextMonthCustomers,
+} from './utils/months';
 import { createSeedCustomers } from './utils/defaults';
 import { loadAppData, saveAppData } from './utils/storage';
 import {
@@ -66,6 +72,8 @@ import { QuickTopUpModal } from './components/QuickTopUpModal';
 import { MarkPaidModal } from './components/MarkPaidModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MonthlyHistoryView } from './components/MonthlyHistoryView';
+import { CloseMonthModal, type CloseMonthOptions } from './components/CloseMonthModal';
 
 const DEFAULT_FILTERS: CustomerFilterState = {
   search: '',
@@ -78,6 +86,15 @@ const DEFAULT_FILTERS: CustomerFilterState = {
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof LayoutGrid }> = [
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
   { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'activity', label: 'Activity', icon: History },
+  { id: 'import', label: 'Import', icon: FileSpreadsheet },
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
+];
+
+const DESKTOP_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof LayoutGrid }> = [
+  { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'months', label: 'Months', icon: Calendar },
   { id: 'activity', label: 'Activity', icon: History },
   { id: 'import', label: 'Import', icon: FileSpreadsheet },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -104,6 +121,7 @@ export default function App() {
   const [editingCustomer, setEditingCustomer] = useState<CustomerRecord | null>(null);
   const [markPaidTarget, setMarkPaidTarget] = useState<CustomerRecord | null>(null);
   const [topUpOpen, setTopUpOpen] = useState(false);
+  const [closeMonthOpen, setCloseMonthOpen] = useState(false);
   const [forceSetupWizard, setForceSetupWizard] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -175,6 +193,26 @@ export default function App() {
   const filteredCustomers = useMemo(
     () => filterCustomers(data.customers, filters, data.settings.mode),
     [data.customers, filters, data.settings.mode]
+  );
+
+  const monthlyArchives = useMemo(
+    () => (Array.isArray(data.monthlyArchives) ? data.monthlyArchives : []),
+    [data.monthlyArchives]
+  );
+
+  const currentCycle = useMemo(
+    () => getBillingCycleWindow(new Date(), data.settings.billingCycleExpiryDay),
+    [data.settings.billingCycleExpiryDay]
+  );
+
+  const alreadyArchivedThisCycle = useMemo(
+    () =>
+      monthlyArchives.some(
+        (a) =>
+          a.year === currentCycle.year &&
+          a.monthIndex === currentCycle.monthIndex
+      ),
+    [monthlyArchives, currentCycle]
   );
 
   // Helper to attach an Activity Log entry to any state mutation
@@ -649,6 +687,7 @@ export default function App() {
     setData({
       settings: nextSettings,
       customers: nextCustomers,
+      monthlyArchives: forceSetupWizard ? monthlyArchives : [],
       activityLog: appendActivityLog(
         data.activityLog,
         createActivityEntry(
@@ -876,8 +915,15 @@ export default function App() {
 
   const handleRestoreBackup = (backup: AppData) => {
     setData((prev) => ({
-      settings: { ...backup.settings, setupComplete: true },
+      settings: {
+        ...backup.settings,
+        billingCycleExpiryDay: backup.settings.billingCycleExpiryDay ?? 9,
+        setupComplete: true,
+      },
       customers: backup.customers,
+      monthlyArchives: Array.isArray(backup.monthlyArchives)
+        ? backup.monthlyArchives
+        : prev.monthlyArchives ?? [],
       activityLog: appendActivityLog(
         Array.isArray(backup.activityLog) ? backup.activityLog : prev.activityLog,
         createActivityEntry(
@@ -891,6 +937,73 @@ export default function App() {
     setFilters(DEFAULT_FILTERS);
     showToast(`Restored backup (${backup.customers.length} rows).`);
     setActiveTab('overview');
+  };
+
+  const handleCloseMonth = (options: CloseMonthOptions) => {
+    const nowIso = new Date().toISOString();
+    const archiveSuffix = alreadyArchivedThisCycle
+      ? Math.random().toString(36).slice(2, 6)
+      : undefined;
+
+    const archive = createMonthlyArchive({
+      cycle: currentCycle,
+      settings: data.settings,
+      customers: data.customers,
+      closedBy: currentActor.name,
+      closedAt: nowIso,
+      archiveIdSuffix: archiveSuffix,
+    });
+
+    const nextCustomers = prepareNextMonthCustomers(
+      data.customers,
+      {
+        carryForwardCustomers: options.carryForwardCustomers,
+        carryForwardPending: options.carryForwardPending,
+      },
+      currentActor.name,
+      nowIso
+    );
+
+    const nextOpeningBalance = options.rollOverOpeningBalance
+      ? Math.max(0, archive.closingBalance)
+      : data.settings.openingBalance;
+
+    setData((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        openingBalance: nextOpeningBalance,
+      },
+      customers: nextCustomers,
+      monthlyArchives: [archive, ...(prev.monthlyArchives ?? [])],
+      activityLog: withActivity(
+        prev,
+        'close_month',
+        `${archive.label} (${archive.startDate} → ${archive.expiryDate})`,
+        `Saved ${archive.customers.length} rows · Paid ${formatPKR(archive.summary.totalCollected)} · Pending ${formatPKR(archive.summary.totalPending)} · Next opening ${formatPKR(nextOpeningBalance)}`
+      ),
+    }));
+
+    setCloseMonthOpen(false);
+    setActiveTab('months');
+    showToast(`Saved ${archive.label} archive & started next month.`);
+  };
+
+  const handleDeleteArchive = (archiveId: string) => {
+    const target = monthlyArchives.find((a) => a.id === archiveId);
+    setData((prev) => ({
+      ...prev,
+      monthlyArchives: (prev.monthlyArchives ?? []).filter((a) => a.id !== archiveId),
+      activityLog: target
+        ? withActivity(
+            prev,
+            'delete_archive',
+            `${target.label} Archive`,
+            `Deleted saved month snapshot (${target.customers.length} rows)`
+          )
+        : prev.activityLog,
+    }));
+    showToast(target ? `Deleted ${target.label} archive.` : 'Archive deleted.');
   };
 
   const handleLoadDemoData = () => {
@@ -977,7 +1090,7 @@ export default function App() {
         </button>
 
         <nav aria-label="Main navigation" className="space-y-1 flex-1">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          {DESKTOP_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -1043,6 +1156,8 @@ export default function App() {
               summary={summary}
               settings={data.settings}
               customers={data.customers}
+              currentCycle={currentCycle}
+              archivedMonthsCount={monthlyArchives.length}
               onQuickFilter={handleQuickFilter}
               onUpdateOpeningBalance={(val) => {
                 const prevVal = data.settings.openingBalance;
@@ -1064,6 +1179,8 @@ export default function App() {
                 setFilters(DEFAULT_FILTERS);
                 setActiveTab('customers');
               }}
+              onOpenMonthHistory={() => setActiveTab('months')}
+              onOpenCloseMonth={() => setCloseMonthOpen(true)}
             />
           )}
 
@@ -1078,6 +1195,18 @@ export default function App() {
               onOpenAdd={handleOpenAddCustomer}
               onEditCustomer={handleEditCustomer}
               onMarkPaid={handleRequestMarkPaid}
+            />
+          )}
+
+          {activeTab === 'months' && (
+            <MonthlyHistoryView
+              archives={monthlyArchives}
+              currentCycle={currentCycle}
+              settings={data.settings}
+              onBackToOverview={() => setActiveTab('overview')}
+              onOpenCloseMonth={() => setCloseMonthOpen(true)}
+              onDeleteArchive={handleDeleteArchive}
+              onToast={showToast}
             />
           )}
 
@@ -1112,6 +1241,7 @@ export default function App() {
               onLoadDemoData={handleLoadDemoData}
               onClearAllCustomers={handleClearAllCustomers}
               onOpenSetupWizard={() => setForceSetupWizard(true)}
+              onOpenMonthHistory={() => setActiveTab('months')}
               onToast={showToast}
             />
           )}
@@ -1168,6 +1298,16 @@ export default function App() {
         open={topUpOpen}
         onClose={() => setTopUpOpen(false)}
         onAddTopUp={handleAddTopUp}
+      />
+
+      <CloseMonthModal
+        open={closeMonthOpen}
+        cycle={currentCycle}
+        summary={summary}
+        customerCount={data.customers.length}
+        alreadyArchivedThisCycle={alreadyArchivedThisCycle}
+        onClose={() => setCloseMonthOpen(false)}
+        onConfirm={handleCloseMonth}
       />
 
       {/* Toast Feedback */}

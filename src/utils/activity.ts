@@ -119,6 +119,10 @@ export function formatActivityActionLabel(action: ActivityAction): string {
       return 'Saved to Drive';
     case 'sync_pull':
       return 'Loaded from Drive';
+    case 'close_month':
+      return 'Closed Month';
+    case 'delete_archive':
+      return 'Deleted Archive';
     default:
       return 'Updated';
   }

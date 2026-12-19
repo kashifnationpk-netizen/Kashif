@@ -47,6 +47,7 @@ export function createDefaultSettings(): AppSettings {
     partners: DEFAULT_PARTNERS.map((p) => ({ ...p })),
     packages: DEFAULT_PACKAGES.map((p) => ({ ...p })),
     openingBalance: DEFAULT_OPENING_BALANCE,
+    billingCycleExpiryDay: 9,
     setupComplete: false,
   };
 }
@@ -197,5 +198,6 @@ export function createInitialAppData(): AppData {
     },
     customers: createSeedCustomers(settings.partners.map((p) => p.name)),
     activityLog: [],
+    monthlyArchives: [],
   };
 }
