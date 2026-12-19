@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.kashif_five.twa",
+        "sha256_cert_fingerprints": ["B1:C1:ED:A2:78:3A:9C:0C:6E:19:5F:72:6F:42:DB:7E:E0:68:27:71:C6:C3:D4:47:B9:4D:BF:34:5D:27:D8:4E"]
+      }
+    }]
