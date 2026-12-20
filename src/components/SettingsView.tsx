@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
-import { Plus, Trash2, User, Users, RotateCcw, ExternalLink } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Plus, Trash2, User, Users, RotateCcw, ExternalLink, Save } from 'lucide-react';
 import type { AccountMode, AppSettings, PackageConfig } from '../types/billing';
 import { createUid, formatPKR } from '../utils/billing';
 import { DEFAULT_PACKAGES } from '../utils/defaults';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ReceivingMethodsSection } from './ReceivingMethodsSection';
 
 interface SettingsViewProps {
   settings: AppSettings;
   customerCount: number;
-  googleSyncSection: React.ReactNode;
+  teamWorkspaceSection: React.ReactNode;
+  readOnly?: boolean;
   onUpdateSettings: (next: AppSettings, logReason?: { target: string; details: string; action?: 'update_settings' | 'update_packages' | 'update_partners' | 'update_opening_balance' }) => void;
   onLoadDemoData: () => void;
   onClearAllCustomers: () => void;
@@ -21,7 +23,8 @@ interface SettingsViewProps {
 export function SettingsView({
   settings,
   customerCount,
-  googleSyncSection,
+  teamWorkspaceSection,
+  readOnly = false,
   onUpdateSettings,
   onLoadDemoData,
   onClearAllCustomers,
@@ -34,8 +37,71 @@ export function SettingsView({
   const [newPkgCost, setNewPkgCost] = useState('');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [confirmDemoOpen, setConfirmDemoOpen] = useState(false);
+  const [confirmResetPkgsOpen, setConfirmResetPkgsOpen] = useState(false);
+  const [pendingMode, setPendingMode] = useState<AccountMode | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    run: () => void;
+  } | null>(null);
+
+  // Draft state for Business Settings (avoids saving on every keystroke)
+  const [businessNameDraft, setBusinessNameDraft] = useState(settings.businessName);
+  const [openingBalanceDraft, setOpeningBalanceDraft] = useState(String(settings.openingBalance));
+  const [expiryDayDraft, setExpiryDayDraft] = useState(String(settings.billingCycleExpiryDay ?? 9));
+
+  useEffect(() => {
+    setBusinessNameDraft(settings.businessName);
+    setOpeningBalanceDraft(String(settings.openingBalance));
+    setExpiryDayDraft(String(settings.billingCycleExpiryDay ?? 9));
+  }, [settings.businessName, settings.openingBalance, settings.billingCycleExpiryDay]);
+
+  const businessSettingsDirty =
+    businessNameDraft !== settings.businessName ||
+    String(settings.openingBalance) !== openingBalanceDraft ||
+    String(settings.billingCycleExpiryDay ?? 9) !== expiryDayDraft;
+
+  const requestSaveBusinessSettings = () => {
+    if (readOnly) return;
+    const cleanName = businessNameDraft.trim() || 'Easy Business';
+    const nextOpening = Math.max(0, Number(openingBalanceDraft) || 0);
+    const rawDay = Math.round(Number(expiryDayDraft) || 9);
+    const clampedDay = Math.min(28, Math.max(1, rawDay));
+
+    setPendingAction({
+      title: 'Save Business Settings?',
+      description: `Business: ${cleanName} · Opening Balance: ${formatPKR(nextOpening)} · Monthly Expiry Day: ${clampedDay}.`,
+      confirmLabel: 'Confirm Save',
+      run: () => {
+        onUpdateSettings(
+          {
+            ...settings,
+            businessName: cleanName,
+            openingBalance: nextOpening,
+            billingCycleExpiryDay: clampedDay,
+          },
+          {
+            action: 'update_settings',
+            target: 'Business Settings',
+            details: `${cleanName} · Opening ${formatPKR(nextOpening)} · Expiry day ${clampedDay}`,
+          }
+        );
+        onToast('Business settings saved.');
+      },
+    });
+  };
 
   const setMode = (mode: AccountMode) => {
+    if (mode === settings.mode || readOnly) return;
+    setPendingMode(mode);
+  };
+
+  const confirmSwitchMode = () => {
+    if (!pendingMode) return;
+    const mode = pendingMode;
+    setPendingMode(null);
     onUpdateSettings(
       { ...settings, mode },
       {
@@ -52,21 +118,29 @@ export function SettingsView({
   };
 
   const handleAddPartner = () => {
+    if (readOnly) return;
     const trimmed = newPartnerName.trim();
     if (!trimmed) return;
-    onUpdateSettings(
-      {
-        ...settings,
-        partners: [...settings.partners, { id: createUid('partner'), name: trimmed }],
+    setPendingAction({
+      title: 'Add Partner Name?',
+      description: `Add "${trimmed}" to your partner list for Partnership Mode?`,
+      confirmLabel: 'Confirm Add',
+      run: () => {
+        onUpdateSettings(
+          {
+            ...settings,
+            partners: [...settings.partners, { id: createUid('partner'), name: trimmed }],
+          },
+          {
+            action: 'update_partners',
+            target: trimmed,
+            details: `Added partner name "${trimmed}"`,
+          }
+        );
+        setNewPartnerName('');
+        onToast(`Added partner "${trimmed}".`);
       },
-      {
-        action: 'update_partners',
-        target: trimmed,
-        details: `Added partner name "${trimmed}"`,
-      }
-    );
-    setNewPartnerName('');
-    onToast(`Added partner "${trimmed}".`);
+    });
   };
 
   const handleUpdatePartnerName = (id: string, name: string) => {
@@ -77,42 +151,58 @@ export function SettingsView({
   };
 
   const handleRemovePartner = (id: string) => {
-    if (settings.partners.length <= 1) return;
+    if (readOnly || settings.partners.length <= 1) return;
     const removed = settings.partners.find((p) => p.id === id);
-    onUpdateSettings(
-      {
-        ...settings,
-        partners: settings.partners.filter((p) => p.id !== id),
+    setPendingAction({
+      title: 'Remove Partner Name?',
+      description: `Remove "${removed?.name || 'Partner'}" from your partner list?`,
+      confirmLabel: 'Remove',
+      destructive: true,
+      run: () => {
+        onUpdateSettings(
+          {
+            ...settings,
+            partners: settings.partners.filter((p) => p.id !== id),
+          },
+          {
+            action: 'update_partners',
+            target: removed?.name || 'Partner',
+            details: `Removed partner name "${removed?.name || ''}"`,
+          }
+        );
       },
-      {
-        action: 'update_partners',
-        target: removed?.name || 'Partner',
-        details: `Removed partner name "${removed?.name || ''}"`,
-      }
-    );
+    });
   };
 
   const handleAddPackage = () => {
+    if (readOnly) return;
     const trimmedName = newPkgName.trim();
     const costNum = Math.max(0, Number(newPkgCost) || 0);
     if (!trimmedName) return;
-    onUpdateSettings(
-      {
-        ...settings,
-        packages: [
-          ...settings.packages,
-          { id: createUid('pkg'), name: trimmedName, buyCost: costNum },
-        ],
+    setPendingAction({
+      title: 'Add Package?',
+      description: `Add package "${trimmedName}" with Buy Cost ${formatPKR(costNum)}?`,
+      confirmLabel: 'Confirm Add',
+      run: () => {
+        onUpdateSettings(
+          {
+            ...settings,
+            packages: [
+              ...settings.packages,
+              { id: createUid('pkg'), name: trimmedName, buyCost: costNum },
+            ],
+          },
+          {
+            action: 'update_packages',
+            target: trimmedName,
+            details: `Added package "${trimmedName}" (Buy Cost: Rs ${costNum.toLocaleString('en-PK')})`,
+          }
+        );
+        setNewPkgName('');
+        setNewPkgCost('');
+        onToast(`Added package "${trimmedName}".`);
       },
-      {
-        action: 'update_packages',
-        target: trimmedName,
-        details: `Added package "${trimmedName}" (Buy Cost: Rs ${costNum.toLocaleString('en-PK')})`,
-      }
-    );
-    setNewPkgName('');
-    setNewPkgCost('');
-    onToast(`Added package "${trimmedName}".`);
+    });
   };
 
   const handleUpdatePackage = (id: string, patch: Partial<PackageConfig>) => {
@@ -123,19 +213,27 @@ export function SettingsView({
   };
 
   const handleRemovePackage = (id: string) => {
-    if (settings.packages.length <= 1) return;
+    if (readOnly || settings.packages.length <= 1) return;
     const removed = settings.packages.find((p) => p.id === id);
-    onUpdateSettings(
-      {
-        ...settings,
-        packages: settings.packages.filter((p) => p.id !== id),
+    setPendingAction({
+      title: 'Remove Package?',
+      description: `Remove package "${removed?.name || 'Package'}" from your package list?`,
+      confirmLabel: 'Remove',
+      destructive: true,
+      run: () => {
+        onUpdateSettings(
+          {
+            ...settings,
+            packages: settings.packages.filter((p) => p.id !== id),
+          },
+          {
+            action: 'update_packages',
+            target: removed?.name || 'Package',
+            details: `Removed package "${removed?.name || ''}"`,
+          }
+        );
       },
-      {
-        action: 'update_packages',
-        target: removed?.name || 'Package',
-        details: `Removed package "${removed?.name || ''}"`,
-      }
-    );
+    });
   };
 
   const handleResetDefaultPackages = () => {
@@ -157,15 +255,32 @@ export function SettingsView({
     <div className="space-y-6">
       <div>
         <p className="text-xs font-medium text-slate-500">
-          Google Sync · Account Mode · Partners · Packages & Buy Cost
+          Account &amp; Partners · Receiving Payment Methods · Mode · Packages
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
           Settings
         </h1>
       </div>
 
-      {/* Google Drive Sync & Team Access */}
-      {googleSyncSection}
+      {/* Account, Cloud Sync & Partners / Team Access */}
+      {teamWorkspaceSection}
+
+      {/* Receiving Payment Methods (Separate Section with QR codes for PDF Bills) */}
+      <ReceivingMethodsSection
+        value={settings.receivingMethods}
+        readOnly={readOnly}
+        onChange={(nextReceiving) => {
+          onUpdateSettings(
+            { ...settings, receivingMethods: nextReceiving },
+            {
+              action: 'update_settings',
+              target: 'Receiving Payment Methods',
+              details: 'Updated receiving accounts and QR codes for bills',
+            }
+          );
+          onToast('Payment methods saved.');
+        }}
+      />
 
       {/* Mode Selection */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
@@ -222,78 +337,79 @@ export function SettingsView({
       </section>
 
       {/* Business, Opening Balance & Monthly Expiry Rule */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div>
-          <label htmlFor="settings-business-name" className="block text-sm font-medium text-slate-700 mb-1.5">
-            Business Name
-          </label>
-          <input
-            id="settings-business-name"
-            type="text"
-            value={settings.businessName}
-            onChange={(e) =>
-              onUpdateSettings({ ...settings, businessName: e.target.value })
-            }
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-          />
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label htmlFor="settings-business-name" className="block text-sm font-medium text-slate-700 mb-1.5">
+              Business Name
+            </label>
+            <input
+              id="settings-business-name"
+              type="text"
+              disabled={readOnly}
+              value={businessNameDraft}
+              onChange={(e) => setBusinessNameDraft(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="settings-opening-balance" className="block text-sm font-medium text-slate-700 mb-1.5">
+              Opening Panel Balance (PKR)
+            </label>
+            <input
+              id="settings-opening-balance"
+              type="number"
+              min="0"
+              disabled={readOnly}
+              inputMode="numeric"
+              value={openingBalanceDraft}
+              onChange={(e) => setOpeningBalanceDraft(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+            />
+            <p className="text-[11px] text-slate-400 mt-1">
+              Saved value: {formatPKR(settings.openingBalance)}
+            </p>
+          </div>
+
+          <div>
+            <label htmlFor="settings-expiry-day" className="block text-sm font-medium text-slate-700 mb-1.5">
+              Month-End Expiry Day
+            </label>
+            <input
+              id="settings-expiry-day"
+              type="number"
+              min="1"
+              max="28"
+              disabled={readOnly}
+              inputMode="numeric"
+              value={expiryDayDraft}
+              onChange={(e) => setExpiryDayDraft(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+            />
+            <button
+              type="button"
+              onClick={onOpenMonthHistory}
+              className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 mt-1 cursor-pointer"
+            >
+              Open Month Calendar &amp; Archive
+            </button>
+          </div>
         </div>
 
-        <div>
-          <label htmlFor="settings-opening-balance" className="block text-sm font-medium text-slate-700 mb-1.5">
-            Opening Panel Balance (PKR)
-          </label>
-          <input
-            id="settings-opening-balance"
-            type="number"
-            min="0"
-            inputMode="numeric"
-            value={settings.openingBalance}
-            onChange={(e) =>
-              onUpdateSettings({
-                ...settings,
-                openingBalance: Math.max(0, Number(e.target.value) || 0),
-              })
-            }
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-          />
-          <p className="text-[11px] text-slate-400 mt-1">
-            Current value: {formatPKR(settings.openingBalance)}
-          </p>
-        </div>
-
-        <div>
-          <label htmlFor="settings-expiry-day" className="block text-sm font-medium text-slate-700 mb-1.5">
-            Month-End Expiry Day
-          </label>
-          <input
-            id="settings-expiry-day"
-            type="number"
-            min="1"
-            max="28"
-            inputMode="numeric"
-            value={settings.billingCycleExpiryDay ?? 9}
-            onChange={(e) => {
-              const raw = Math.round(Number(e.target.value) || 9);
-              const clamped = Math.min(28, Math.max(1, raw));
-              onUpdateSettings(
-                { ...settings, billingCycleExpiryDay: clamped },
-                {
-                  action: 'update_settings',
-                  target: 'Billing Cycle Expiry',
-                  details: `Set monthly expiry day to ${clamped}`,
-                }
-              );
-            }}
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
-          />
-          <button
-            type="button"
-            onClick={onOpenMonthHistory}
-            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 mt-1 cursor-pointer"
-          >
-            Open Month Calendar & Archive
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="pt-2 border-t border-slate-100 flex justify-end">
+            <button
+              type="button"
+              disabled={!businessSettingsDirty}
+              onClick={requestSaveBusinessSettings}
+              className="min-h-[42px] px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              Save Business Settings
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Custom Partners Manager */}
@@ -301,7 +417,7 @@ export function SettingsView({
         <div>
           <h2 className="text-base font-semibold text-slate-900">Partner Names</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Add, rename, or remove partners. Used in Partnership Mode for “Collected By” and summary cards.
+            Labels only for “Collected By” and summary cards. To give a partner login access by email, use <strong>Invite Partner / Team Member</strong> at the top of Settings (after signing in).
           </p>
         </div>
 
@@ -366,7 +482,7 @@ export function SettingsView({
           </div>
           <button
             type="button"
-            onClick={handleResetDefaultPackages}
+            onClick={() => setConfirmResetPkgsOpen(true)}
             className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer self-start sm:self-auto whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -512,6 +628,45 @@ export function SettingsView({
         onConfirm={() => {
           onClearAllCustomers();
           setConfirmClearOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmResetPkgsOpen}
+        title="Reset Default Packages?"
+        description="Replace your current packages and Buy Costs with the default package list?"
+        confirmLabel="Reset Defaults"
+        onCancel={() => setConfirmResetPkgsOpen(false)}
+        onConfirm={() => {
+          handleResetDefaultPackages();
+          setConfirmResetPkgsOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingMode !== null}
+        title="Switch Account Mode?"
+        description={
+          pendingMode === 'partnership'
+            ? 'Switch to Partnership Mode? This shows partner collection cards and Collected By fields.'
+            : 'Switch to Single Owner (Solo) Mode? This hides partner collection filters and shows Total Collection directly.'
+        }
+        confirmLabel="Confirm Switch"
+        onCancel={() => setPendingMode(null)}
+        onConfirm={confirmSwitchMode}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        title={pendingAction?.title ?? ''}
+        description={pendingAction?.description ?? ''}
+        confirmLabel={pendingAction?.confirmLabel ?? 'Confirm'}
+        destructive={pendingAction?.destructive}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => {
+          const action = pendingAction;
+          setPendingAction(null);
+          action?.run();
         }}
       />
     </div>

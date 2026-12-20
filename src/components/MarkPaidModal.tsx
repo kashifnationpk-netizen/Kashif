@@ -18,7 +18,7 @@ export function MarkPaidModal({ customer, onClose, onConfirm }: MarkPaidModalPro
   useEffect(() => {
     if (!customer) return;
     setStep(1);
-    setMethod(customer.method || 'Easypaisa');
+    setMethod(customer.method ? customer.method : 'Easypaisa');
     setDateTime(formatShortDateTime());
   }, [customer]);
 

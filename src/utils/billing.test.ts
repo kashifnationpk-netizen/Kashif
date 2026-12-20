@@ -6,6 +6,7 @@ import {
   filterCustomers,
   generateCsv,
   getCallHref,
+  getDisplayPaymentMethod,
   getWhatsAppHref,
   markCustomerAsPaid,
   parseCsvOrTsv,
@@ -250,4 +251,32 @@ test('filterCustomers respects search, status, method, and partner filters', () 
     ).length,
     2
   );
+  // Legacy unpaid Cash shows as no method ('none') and is excluded from Cash filter
+  assert.equal(getDisplayPaymentMethod(rows[1]), '');
+  assert.equal(
+    filterCustomers(
+      rows,
+      { search: '', status: 'all', method: 'none', partner: 'all', sortBy: 'default' },
+      'solo'
+    ).length,
+    1
+  );
+  assert.equal(
+    filterCustomers(
+      rows,
+      { search: '', status: 'all', method: 'Cash', partner: 'all', sortBy: 'default' },
+      'solo'
+    ).length,
+    0
+  );
 });
+
+test('parseCsvOrTsv leaves payment method empty when paid is 0 and method cell is blank', () => {
+  const tsv = [
+    'ID\tNames\tPackage\tPaid\tPending\tMethod\tCollected By\tType\tDate & Time\tNumbers\tBuy Cost\tNote\tTop-Up',
+    '11-un\tTariq\tEco-10\t0\t1500\t\tKashif\tRegular\t\t03001119988\t798\t\t0',
+  ].join('\n');
+  const res = parseCsvOrTsv(tsv, 'Kashif');
+  assert.equal(res.records[0].method, '');
+});
+

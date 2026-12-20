@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import { formatShortDateTime } from '../utils/billing';
+import { formatPKR, formatShortDateTime } from '../utils/billing';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface QuickTopUpModalProps {
   open: boolean;
@@ -13,6 +14,11 @@ export function QuickTopUpModal({ open, onClose, onAddTopUp }: QuickTopUpModalPr
   const [note, setNote] = useState('Panel recharge');
   const [dateTime, setDateTime] = useState(formatShortDateTime());
   const [error, setError] = useState('');
+  const [pendingTopUp, setPendingTopUp] = useState<{
+    amount: number;
+    dateTime: string;
+    note: string;
+  } | null>(null);
 
   if (!open) return null;
 
@@ -23,7 +29,18 @@ export function QuickTopUpModal({ open, onClose, onAddTopUp }: QuickTopUpModalPr
       setError('Enter a valid top-up amount greater than 0.');
       return;
     }
-    onAddTopUp(num, dateTime.trim() || formatShortDateTime(), note.trim());
+    setError('');
+    setPendingTopUp({
+      amount: num,
+      dateTime: dateTime.trim() || formatShortDateTime(),
+      note: note.trim(),
+    });
+  };
+
+  const handleConfirmAdd = () => {
+    if (!pendingTopUp) return;
+    onAddTopUp(pendingTopUp.amount, pendingTopUp.dateTime, pendingTopUp.note);
+    setPendingTopUp(null);
     setAmount('');
     setNote('Panel recharge');
     setError('');
@@ -119,6 +136,19 @@ export function QuickTopUpModal({ open, onClose, onAddTopUp }: QuickTopUpModalPr
           </div>
         </form>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingTopUp)}
+        title="Confirm Panel Top-Up?"
+        description={
+          pendingTopUp
+            ? `Add ${formatPKR(pendingTopUp.amount)} to Panel Top-Up (${pendingTopUp.dateTime})${pendingTopUp.note ? ` · Note: ${pendingTopUp.note}` : ''}?`
+            : ''
+        }
+        confirmLabel="Confirm & Add"
+        onCancel={() => setPendingTopUp(null)}
+        onConfirm={handleConfirmAdd}
+      />
     </div>
   );
 }

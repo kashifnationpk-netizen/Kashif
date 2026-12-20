@@ -3,15 +3,12 @@ import { Plus, Trash2, Users, User, ArrowRight } from 'lucide-react';
 import type { AccountMode, PartnerConfig } from '../types/billing';
 import { createUid } from '../utils/billing';
 import { DEFAULT_OPENING_BALANCE } from '../utils/defaults';
-import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface SetupWizardProps {
   initialBusinessName: string;
   initialMode: AccountMode;
   initialPartners: PartnerConfig[];
   initialOpeningBalance: number;
-  isGoogleSigningIn?: boolean;
-  onGoogleSignIn?: () => void;
   onComplete: (config: {
     businessName: string;
     mode: AccountMode;
@@ -26,11 +23,9 @@ export function SetupWizard({
   initialMode,
   initialPartners,
   initialOpeningBalance,
-  isGoogleSigningIn = false,
-  onGoogleSignIn,
   onComplete,
 }: SetupWizardProps) {
-  const [businessName, setBusinessName] = useState(initialBusinessName || 'My ISP Network');
+  const [businessName, setBusinessName] = useState(initialBusinessName || 'Easy Business');
   const [mode, setMode] = useState<AccountMode>(initialMode);
   const [partners, setPartners] = useState<PartnerConfig[]>(
     initialPartners.length > 0
@@ -97,7 +92,13 @@ export function SetupWizard({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center px-4 py-6">
+    <div
+      className="min-h-screen bg-[#F6F7F9] flex items-center justify-center px-4 py-6"
+      style={{
+        paddingTop: 'max(1.5rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
+      }}
+    >
       <div className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl p-5 md:p-7 shadow-xs">
         <div className="mb-5">
           <p className="text-xs font-medium text-slate-500 mb-1">First-Time Setup</p>
@@ -123,7 +124,7 @@ export function SetupWizard({
               type="text"
               value={businessName}
               onChange={(e) => setBusinessName(e.target.value)}
-              placeholder="e.g., Kashif Net, FastLink ISP"
+              placeholder="e.g., Easy Business, FastLink ISP"
               className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition-colors"
               required
             />
@@ -269,24 +270,10 @@ export function SetupWizard({
             type="submit"
             className="w-full min-h-[48px] px-5 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
-            Start Using {businessName.trim() || 'NetBill'}
+            Start Using {businessName.trim() || 'Easy Business'}
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
-
-        {onGoogleSignIn && (
-          <div className="mt-5 pt-5 border-t border-slate-100 text-center space-y-2.5">
-            <p className="text-xs text-slate-500">
-              Already syncing with Google Drive or invited by a partner?
-            </p>
-            <GoogleSignInButton
-              onClick={onGoogleSignIn}
-              disabled={isGoogleSigningIn}
-              label={isGoogleSigningIn ? 'Connecting...' : 'Sign in with Google'}
-              className="w-full"
-            />
-          </div>
-        )}
       </div>
     </div>
   );

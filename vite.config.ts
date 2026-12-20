@@ -20,10 +20,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'NetBill — ISP Billing & Customer Manager',
-          short_name: 'NetBill',
+          name: 'Easy Business — Billing & Customer Manager',
+          short_name: 'EasyBusiness',
           description:
-            'Mobile-first internet connection billing, panel balance, and customer management app with Solo and Partnership modes.',
+            'Mobile-first billing, customer manager, PDF invoices with QR codes, and shared partner workspaces.',
           theme_color: '#ffffff',
           background_color: '#121A2D',
           display: 'standalone',
@@ -53,6 +53,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,

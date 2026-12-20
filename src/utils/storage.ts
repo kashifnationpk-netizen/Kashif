@@ -1,5 +1,9 @@
 import type { AppData } from '../types/billing';
-import { createDefaultSettings, createInitialAppData } from './defaults';
+import {
+  createDefaultReceivingMethods,
+  createDefaultSettings,
+  createInitialAppData,
+} from './defaults';
 
 const STORAGE_KEY = 'netbill_isp_data_v1';
 
@@ -34,6 +38,24 @@ export function loadAppData(): AppData {
         parsed.settings.billingCycleExpiryDay <= 28
           ? Math.round(parsed.settings.billingCycleExpiryDay)
           : 9,
+      receivingMethods: {
+        easypaisa: {
+          ...createDefaultReceivingMethods().easypaisa,
+          ...(parsed.settings?.receivingMethods?.easypaisa ?? {}),
+        },
+        jazzcash: {
+          ...createDefaultReceivingMethods().jazzcash,
+          ...(parsed.settings?.receivingMethods?.jazzcash ?? {}),
+        },
+        raast: {
+          ...createDefaultReceivingMethods().raast,
+          ...(parsed.settings?.receivingMethods?.raast ?? {}),
+        },
+        bank: {
+          ...createDefaultReceivingMethods().bank,
+          ...(parsed.settings?.receivingMethods?.bank ?? {}),
+        },
+      },
       setupComplete: Boolean(parsed.settings?.setupComplete),
     };
 

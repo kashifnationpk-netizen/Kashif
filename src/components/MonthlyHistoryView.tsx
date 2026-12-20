@@ -326,7 +326,7 @@ export function MonthlyHistoryView({
                         </span>
                       </p>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        {c.packageName || '—'} · {c.type} · {c.method}
+                        {c.packageName || '—'} · {c.type} · {c.method && !(c.paid === 0 && c.method === 'Cash') ? c.method : '—'}
                         {selectedArchive.mode === 'partnership' && c.collectedBy
                           ? ` · ${c.collectedBy}`
                           : ''}

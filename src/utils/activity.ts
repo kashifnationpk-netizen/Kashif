@@ -64,7 +64,7 @@ export function describeCustomerDiff(
     changes.push(`Pending: ${formatPKR(before.pending)} → ${formatPKR(after.pending)}`);
   }
   if (before.method !== after.method) {
-    changes.push(`Method: ${before.method} → ${after.method}`);
+    changes.push(`Method: ${before.method || '—'} → ${after.method || '—'}`);
   }
   if (before.collectedBy !== after.collectedBy) {
     changes.push(`By: ${before.collectedBy || '—'} → ${after.collectedBy || '—'}`);

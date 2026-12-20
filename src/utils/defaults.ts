@@ -6,6 +6,7 @@ import type {
   PackageConfig,
   PartnerConfig,
   PaymentMethod,
+  ReceivingMethodsConfig,
 } from '../types/billing';
 
 export const PAYMENT_METHODS: PaymentMethod[] = [
@@ -40,14 +41,41 @@ export const DEFAULT_PARTNERS: PartnerConfig[] = [
 
 export const DEFAULT_OPENING_BALANCE = 169000;
 
+export function createDefaultReceivingMethods(): ReceivingMethodsConfig {
+  return {
+    easypaisa: {
+      enabled: false,
+      accountTitle: '',
+      accountNumber: '',
+    },
+    jazzcash: {
+      enabled: false,
+      accountTitle: '',
+      accountNumber: '',
+    },
+    raast: {
+      enabled: false,
+      accountTitle: '',
+      accountNumber: '',
+    },
+    bank: {
+      enabled: false,
+      bankName: '',
+      accountTitle: '',
+      accountNumber: '',
+    },
+  };
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
-    businessName: 'Kashif Net',
+    businessName: 'Easy Business',
     mode: 'partnership',
     partners: DEFAULT_PARTNERS.map((p) => ({ ...p })),
     packages: DEFAULT_PACKAGES.map((p) => ({ ...p })),
     openingBalance: DEFAULT_OPENING_BALANCE,
     billingCycleExpiryDay: 9,
+    receivingMethods: createDefaultReceivingMethods(),
     setupComplete: false,
   };
 }
@@ -64,7 +92,7 @@ export function createSeedCustomers(partnerNames: string[]): CustomerRecord[] {
       packageName: 'Super-25',
       paid: 0,
       pending: 0,
-      method: 'Cash',
+      method: '',
       collectedBy: p1,
       type: 'Free',
       dateTime: '1/10.9am K',
@@ -112,7 +140,7 @@ export function createSeedCustomers(partnerNames: string[]): CustomerRecord[] {
       packageName: 'Super-15',
       paid: 0,
       pending: 1800,
-      method: 'Cash',
+      method: '',
       collectedBy: p2,
       type: 'Regular',
       dateTime: '4/10.4pm C',

@@ -6,6 +6,9 @@ import {
   MessageCircle,
   X,
   RotateCcw,
+  FileText,
+  MapPin,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -19,9 +22,11 @@ import {
   cleanPhoneDisplay,
   formatPKR,
   getCallHref,
+  getDisplayPaymentMethod,
   getWhatsAppHref,
 } from '../utils/billing';
 import { PAYMENT_METHODS } from '../utils/defaults';
+import { buildMapHref } from '../utils/media';
 
 interface CustomersViewProps {
   customers: CustomerRecord[];
@@ -33,6 +38,8 @@ interface CustomersViewProps {
   onOpenAdd: () => void;
   onEditCustomer: (customer: CustomerRecord) => void;
   onMarkPaid: (customer: CustomerRecord) => void;
+  onGeneratePdf: (customer: CustomerRecord) => void;
+  readOnly?: boolean;
 }
 
 const STATUS_TABS: Array<{ value: StatusFilter; label: string }> = [
@@ -54,6 +61,8 @@ export function CustomersView({
   onOpenAdd,
   onEditCustomer,
   onMarkPaid,
+  onGeneratePdf,
+  readOnly = false,
 }: CustomersViewProps) {
   const isPartnership = settings.mode === 'partnership';
   const hasActiveFilter =
@@ -85,14 +94,16 @@ export function CustomersView({
             Customers
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onOpenAdd}
-          className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Add Customer
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={onOpenAdd}
+            className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Add Customer
+          </button>
+        )}
       </div>
 
       {/* Search & Filter Toolbar */}
@@ -129,12 +140,13 @@ export function CustomersView({
               onChange={(e) =>
                 onFiltersChange({
                   ...filters,
-                  method: e.target.value as 'all' | PaymentMethod,
+                  method: e.target.value as 'all' | PaymentMethod | 'none',
                 })
               }
               className="flex-1 sm:flex-none min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
             >
               <option value="all">All Methods</option>
+              <option value="none">No Method (Unpaid)</option>
               {PAYMENT_METHODS.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -181,9 +193,9 @@ export function CustomersView({
           </div>
         </div>
 
-        {/* Interactive Status Segmented Filter Tabs */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="grid grid-cols-6 sm:flex sm:items-center gap-0.5 sm:gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+        {/* Interactive Status Segmented Filter Tabs (wrapped cleanly, zero overlap & zero clipping) */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
             {STATUS_TABS.map((tab) => {
               const active = filters.status === tab.value;
               return (
@@ -191,7 +203,7 @@ export function CustomersView({
                   key={tab.value}
                   type="button"
                   onClick={() => onFiltersChange({ ...filters, status: tab.value })}
-                  className={`min-h-[36px] px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap text-center transition-colors cursor-pointer ${
+                  className={`shrink-0 min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap text-center transition-colors cursor-pointer ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -207,7 +219,7 @@ export function CustomersView({
             <button
               type="button"
               onClick={onResetFilters}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="self-end sm:self-auto inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset
@@ -235,7 +247,7 @@ export function CustomersView({
             >
               Clear Filters
             </button>
-          ) : (
+          ) : !readOnly ? (
             <button
               type="button"
               onClick={onOpenAdd}
@@ -243,7 +255,7 @@ export function CustomersView({
             >
               Add First Customer
             </button>
-          )}
+          ) : null}
         </div>
       ) : (
         <>
@@ -251,11 +263,14 @@ export function CustomersView({
           <div className="md:hidden space-y-2.5">
             {customers.map((c) => {
               const buyCost = calculateBuyCost(c.packageName, c.type, settings.packages);
+              const methodLabel = getDisplayPaymentMethod(c);
               const phoneStr = cleanPhoneDisplay(c.phone);
+              const mapHref = buildMapHref(c.locationAddress, c.locationLat, c.locationLng);
+              const dueDay = settings.billingCycleExpiryDay ?? 9;
               const waMsg =
                 c.pending > 0
-                  ? `Assalam o Alaikum ${c.name}, aapka internet package (${c.packageName}) ka bill ${formatPKR(c.pending)} pending hai. Shukriya — ${settings.businessName}`
-                  : `Assalam o Alaikum ${c.name}, ${settings.businessName} se rabta kar rahe hain.`;
+                  ? `Assalam o Alaikum ${c.name} (ID: ${c.connectionId}), aapka bill ${formatPKR(c.pending)} pending hai. Due date is ${dueDay} of every month — to avoid internet interruption, please pay before the ${dueDay}th. — ${settings.businessName}`
+                  : `Assalam o Alaikum ${c.name} (ID: ${c.connectionId}), ${settings.businessName} se rabta kar rahe hain.`;
 
               return (
                 <article
@@ -307,7 +322,11 @@ export function CustomersView({
                     </div>
 
                     <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex flex-wrap gap-x-2 gap-y-1 text-xs text-slate-500">
-                      <span>{c.method}</span>
+                      {methodLabel ? (
+                        <span>{methodLabel}</span>
+                      ) : (
+                        <span className="text-slate-400" aria-label="No payment method">—</span>
+                      )}
                       {isPartnership && c.collectedBy && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -343,17 +362,34 @@ export function CustomersView({
                         Updated by {c.lastModifiedBy}
                       </p>
                     )}
+
+                    {(mapHref || c.paymentScreenshot) && (
+                      <div className="flex flex-wrap items-center gap-2 mt-2">
+                        {mapHref && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 bg-sky-50 px-2 py-0.5 rounded-md">
+                            <MapPin className="w-3 h-3" />
+                            Location saved
+                          </span>
+                        )}
+                        {c.paymentScreenshot && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                            <ImageIcon className="w-3 h-3" />
+                            Receipt attached
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </button>
 
-                  {/* Action row: Phone Call, WhatsApp, Mark Paid / Edit */}
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {phoneStr ? (
+                  {/* Action row: Phone, WhatsApp, Map, PDF Bill, Mark Paid / Edit */}
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {phoneStr && (
                         <>
                           <a
                             href={getCallHref(phoneStr)}
                             aria-label={`Call ${c.name} at ${phoneStr}`}
-                            className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-xl border border-slate-200 text-xs font-mono tabular-nums text-slate-700 hover:bg-slate-50"
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl border border-slate-200 text-xs font-mono tabular-nums text-slate-700 hover:bg-slate-50"
                           >
                             <Phone className="w-3.5 h-3.5 text-slate-500" />
                             <span>{phoneStr}</span>
@@ -363,33 +399,54 @@ export function CustomersView({
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`WhatsApp ${c.name}`}
-                            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-emerald-700 hover:bg-emerald-50 shrink-0"
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 text-emerald-700 hover:bg-emerald-50 shrink-0"
                           >
                             <MessageCircle className="w-4 h-4" />
                           </a>
                         </>
-                      ) : (
-                        <span className="text-xs text-slate-400">No phone</span>
+                      )}
+                      {mapHref && (
+                        <a
+                          href={mapHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Open map location for ${c.name}`}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 text-sky-700 hover:bg-sky-50 shrink-0"
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </a>
                       )}
                     </div>
 
-                    {c.pending > 0 ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => onMarkPaid(c)}
-                        className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={() => onGeneratePdf(c)}
+                        aria-label={`Open bill options for ${c.name}`}
+                        className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                       >
-                        Mark Paid
+                        <FileText className="w-3.5 h-3.5" />
+                        Bill
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onEditCustomer(c)}
-                        className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                    )}
+
+                      {!readOnly && c.pending > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onMarkPaid(c)}
+                          className="min-h-[38px] px-3 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Mark Paid
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onEditCustomer(c)}
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {readOnly ? 'View' : 'Edit'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
@@ -421,11 +478,14 @@ export function CustomersView({
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {customers.map((c) => {
                     const buyCost = calculateBuyCost(c.packageName, c.type, settings.packages);
+                    const methodLabel = getDisplayPaymentMethod(c);
                     const phoneStr = cleanPhoneDisplay(c.phone);
+                    const mapHref = buildMapHref(c.locationAddress, c.locationLat, c.locationLng);
+                    const dueDay = settings.billingCycleExpiryDay ?? 9;
                     const waMsg =
                       c.pending > 0
-                        ? `Assalam o Alaikum ${c.name}, aapka internet package (${c.packageName}) ka bill ${formatPKR(c.pending)} pending hai. Shukriya — ${settings.businessName}`
-                        : `Assalam o Alaikum ${c.name}, ${settings.businessName} se rabta kar rahe hain.`;
+                        ? `Assalam o Alaikum ${c.name} (ID: ${c.connectionId}), aapka bill ${formatPKR(c.pending)} pending hai. Due date is ${dueDay} of every month — to avoid internet interruption, please pay before the ${dueDay}th. — ${settings.businessName}`
+                        : `Assalam o Alaikum ${c.name} (ID: ${c.connectionId}), ${settings.businessName} se rabta kar rahe hain.`;
 
                     return (
                       <tr
@@ -453,7 +513,9 @@ export function CustomersView({
                           {c.pending > 0 ? c.pending.toLocaleString('en-PK') : '0'}
                         </td>
                         <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap">
-                          {c.method}
+                          {methodLabel || (
+                            <span className="text-slate-400" aria-label="No payment method">—</span>
+                          )}
                         </td>
                         {isPartnership && (
                           <td className="py-2.5 px-2 text-slate-700 whitespace-nowrap">
@@ -515,23 +577,47 @@ export function CustomersView({
                           className="py-2.5 px-2.5 text-right whitespace-nowrap sticky right-0 bg-white group-hover:bg-slate-50 border-l border-slate-100"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          {c.pending > 0 ? (
+                          <div className="inline-flex items-center gap-1">
+                            {mapHref && (
+                              <a
+                                href={mapHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Map for ${c.name}`}
+                                title="Open Location"
+                                className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg border border-slate-200 text-sky-700 hover:bg-sky-50"
+                              >
+                                <MapPin className="w-3.5 h-3.5" />
+                              </a>
+                            )}
                             <button
                               type="button"
-                              onClick={() => onMarkPaid(c)}
-                              className="min-h-[30px] px-2.5 rounded-lg bg-slate-900 text-white text-[11px] font-medium hover:bg-slate-800 cursor-pointer"
+                              onClick={() => onGeneratePdf(c)}
+                              title="Send Bill (PDF / Image)"
+                              aria-label={`Open bill options for ${c.name}`}
+                              className="min-h-[30px] px-2 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-medium hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              Mark Paid
+                              <FileText className="w-3 h-3" />
+                              Bill
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onEditCustomer(c)}
-                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 text-slate-600 text-[11px] font-medium hover:bg-slate-50 cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                          )}
+                            {!readOnly && c.pending > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => onMarkPaid(c)}
+                                className="min-h-[30px] px-2.5 rounded-lg bg-slate-900 text-white text-[11px] font-medium hover:bg-slate-800 cursor-pointer"
+                              >
+                                Mark Paid
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onEditCustomer(c)}
+                                className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 text-slate-600 text-[11px] font-medium hover:bg-slate-50 cursor-pointer"
+                              >
+                                {readOnly ? 'View' : 'Edit'}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );

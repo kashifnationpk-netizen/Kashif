@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile storing workspace link and display details.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "workspaceId"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared business workspace holding settings, billing mode, packages, and receiving accounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "settings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ownerEmail", "businessName", "settings"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Partner granted access to a workspace by email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["editor", "viewer"] },
+        "addedBy": { "type": "string", "maxLength": 120 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "role", "addedBy", "addedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Email-keyed lookup mapping an invited partner email to a shared workspace ID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["editor", "viewer"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "workspaceId", "businessName", "ownerEmail", "ownerId", "role"]
+    },
+    "CustomerRecord": {
+      "title": "CustomerRecord",
+      "description": "Customer billing entry with package, payment status, location, and optional receipt attachment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "connectionId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 160 },
+        "packageName": { "type": "string", "maxLength": 80 },
+        "paid": { "type": "number" },
+        "pending": { "type": "number" },
+        "method": { "type": "string", "enum": ["Easypaisa", "JazzCash", "Raast", "Cash", "Bank Transfer"] },
+        "collectedBy": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["Regular", "New", "Change", "Free"] },
+        "dateTime": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "topUp": { "type": "number" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["uid", "connectionId", "name", "paid", "pending", "method", "type", "topUp", "createdAt"]
+    },
+    "ActivityLogEntry": {
+      "title": "ActivityLogEntry",
+      "description": "Audit log item recording who made a change in the shared workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["owner", "partner", "local"] },
+        "action": { "type": "string", "maxLength": 64 },
+        "target": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "timestamp", "actorName", "actorRole", "action", "target", "details"]
+    },
+    "MonthlyArchive": {
+      "title": "MonthlyArchive",
+      "description": "Immutable snapshot of a closed billing cycle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 40 },
+        "year": { "type": "number" },
+        "monthIndex": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "closedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "label", "year", "monthIndex", "startDate", "expiryDate", "closedAt", "closedBy"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user account profile."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "Workspace" },
+      "description": "Shared business workspace metadata and settings."
+    },
+    "/workspaces/{workspaceId}/members/{memberKey}": {
+      "schema": { "$ref": "WorkspaceMember" },
+      "description": "Partner members authorized to access the workspace."
+    },
+    "/workspaces/{workspaceId}/customers/{customerId}": {
+      "schema": { "$ref": "CustomerRecord" },
+      "description": "Customer billing records for a workspace."
+    },
+    "/workspaces/{workspaceId}/activity/{entryId}": {
+      "schema": { "$ref": "ActivityLogEntry" },
+      "description": "Activity audit trail for a workspace."
+    },
+    "/workspaces/{workspaceId}/archives/{archiveId}": {
+      "schema": { "$ref": "MonthlyArchive" },
+      "description": "Closed monthly billing archives."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "WorkspaceInvite" },
+      "description": "Partner email invite lookup pointing to a workspace."
+    }
+  }
+}

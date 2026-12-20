@@ -71,7 +71,7 @@ export interface CustomerRecord {
   packageName: string;
   paid: number;
   pending: number;
-  method: PaymentMethod;
+  method: PaymentMethod | '';
   collectedBy: string;
   type: CustomerType;
   dateTime: string;
@@ -81,6 +81,34 @@ export interface CustomerRecord {
   createdAt: number;
   lastModifiedBy?: string;
   lastModifiedAt?: string;
+  locationAddress?: string;
+  locationLat?: number;
+  locationLng?: number;
+  paymentScreenshot?: string;
+  paymentScreenshotName?: string;
+}
+
+export interface ReceivingMethodAccount {
+  enabled: boolean;
+  accountTitle: string;
+  accountNumber: string;
+  bankName?: string;
+  qrImage?: string;
+}
+
+export interface ReceivingMethodsConfig {
+  easypaisa: ReceivingMethodAccount;
+  jazzcash: ReceivingMethodAccount;
+  raast: ReceivingMethodAccount;
+  bank: ReceivingMethodAccount;
+}
+
+export interface WorkspaceMemberInfo {
+  email: string;
+  name: string;
+  role: 'editor' | 'viewer';
+  addedBy: string;
+  addedAt: string;
 }
 
 export interface SyncMeta {
@@ -102,6 +130,7 @@ export interface AppSettings {
   billingCycleExpiryDay?: number;
   activeLocalActor?: string;
   sharedPartners?: SharedPartnerMember[];
+  receivingMethods?: ReceivingMethodsConfig;
   syncMeta?: SyncMeta;
 }
 
@@ -135,7 +164,7 @@ export type StatusFilter = 'all' | 'Paid' | 'Pending' | 'New' | 'Change' | 'Free
 export interface CustomerFilterState {
   search: string;
   status: StatusFilter;
-  method: 'all' | PaymentMethod;
+  method: 'all' | PaymentMethod | 'none';
   partner: 'all' | string;
   sortBy: 'default' | 'name' | 'pending-desc' | 'paid-desc' | 'id';
 }

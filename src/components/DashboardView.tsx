@@ -29,6 +29,7 @@ import {
   getOrdinalDay,
   type BillingCycleWindow,
 } from '../utils/months';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface DashboardViewProps {
   summary: DashboardSummary;
@@ -65,11 +66,25 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [editingOpening, setEditingOpening] = useState(false);
   const [openingDraft, setOpeningDraft] = useState(String(summary.panel.openingBalance));
+  const [pendingOpening, setPendingOpening] = useState<number | null>(null);
 
   const saveOpening = () => {
     const val = Number(openingDraft.replace(/,/g, ''));
     if (Number.isFinite(val) && val >= 0) {
-      onUpdateOpeningBalance(val);
+      if (val !== summary.panel.openingBalance) {
+        setPendingOpening(val);
+      } else {
+        setEditingOpening(false);
+      }
+    } else {
+      setEditingOpening(false);
+    }
+  };
+
+  const confirmOpeningBalance = () => {
+    if (pendingOpening !== null) {
+      onUpdateOpeningBalance(pendingOpening);
+      setPendingOpening(null);
     }
     setEditingOpening(false);
   };
@@ -565,6 +580,21 @@ export function DashboardView({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={pendingOpening !== null}
+        title="Update Opening Balance?"
+        description={
+          pendingOpening !== null
+            ? `Change Opening Panel Balance from ${formatPKR(summary.panel.openingBalance)} to ${formatPKR(pendingOpening)}?`
+            : ''
+        }
+        confirmLabel="Confirm Save"
+        onCancel={() => {
+          setPendingOpening(null);
+        }}
+        onConfirm={confirmOpeningBalance}
+      />
     </div>
   );
 }

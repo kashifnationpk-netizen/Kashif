@@ -98,6 +98,16 @@ export function isTopUpOnlyRecord(record: CustomerRecord): boolean {
 }
 
 /**
+ * Returns the customer's payment method for display/filtering.
+ * Returns '' when empty or when an unpaid legacy record defaulted to 'Cash'.
+ */
+export function getDisplayPaymentMethod(customer: CustomerRecord): string {
+  if (!customer.method) return '';
+  if ((Number(customer.paid) || 0) === 0 && customer.method === 'Cash') return '';
+  return customer.method;
+}
+
+/**
  * Computes all Dashboard summary cards automatically from current records and settings.
  */
 export function computeDashboardSummary(
@@ -155,7 +165,8 @@ export function computeDashboardSummary(
       paid.count += 1;
       paid.amount += paidVal;
 
-      const methodKey = PAYMENT_METHODS.includes(c.method) ? c.method : 'Cash';
+      const methodKey: PaymentMethod =
+        c.method !== '' && PAYMENT_METHODS.includes(c.method) ? c.method : 'Cash';
       methods[methodKey].count += 1;
       methods[methodKey].amount += paidVal;
     }
@@ -247,8 +258,13 @@ export function filterCustomers(
       if (filters.status === 'Free' && c.type !== 'Free') return false;
     }
 
-    if (filters.method !== 'all' && c.method !== filters.method) {
-      return false;
+    if (filters.method !== 'all') {
+      const displayMethod = getDisplayPaymentMethod(c);
+      if (filters.method === 'none') {
+        if (displayMethod !== '') return false;
+      } else if (displayMethod !== filters.method) {
+        return false;
+      }
     }
 
     if (mode === 'partnership' && filters.partner !== 'all') {
@@ -317,13 +333,16 @@ function parseNumeric(raw: string | undefined): number {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
-function normalizeMethod(raw: string | undefined): PaymentMethod {
+function normalizeMethod(raw: string | undefined, paid: number = 0): PaymentMethod | '' {
   const val = (raw ?? '').trim().toLowerCase();
+  if (!val || val === '-' || val === '—' || val === 'none' || val === 'unpaid') {
+    return paid > 0 ? 'Cash' : '';
+  }
   if (val.includes('easy')) return 'Easypaisa';
   if (val.includes('jazz')) return 'JazzCash';
   if (val.includes('raast')) return 'Raast';
   if (val.includes('cash')) return 'Cash';
-  return 'Cash';
+  return paid > 0 ? 'Cash' : '';
 }
 
 function normalizeCustomerType(raw: string | undefined): CustomerType {
@@ -372,7 +391,15 @@ export interface ParsedImportResult {
 
 type ImportFieldKey = keyof Omit<
   CustomerRecord,
-  'uid' | 'createdAt' | 'lastModifiedBy' | 'lastModifiedAt'
+  | 'uid'
+  | 'createdAt'
+  | 'lastModifiedBy'
+  | 'lastModifiedAt'
+  | 'locationAddress'
+  | 'locationLat'
+  | 'locationLng'
+  | 'paymentScreenshot'
+  | 'paymentScreenshotName'
 >;
 
 const HEADER_ALIASES: Record<ImportFieldKey, string[]> = {
@@ -501,7 +528,7 @@ export function parseCsvOrTsv(
     }
 
     const type = normalizeCustomerType(getCell('type'));
-    const method = normalizeMethod(getCell('method'));
+    const method = normalizeMethod(getCell('method'), paid);
     const collectedBy = getCell('collectedBy').trim() || defaultPartner;
 
     if (!name && !connectionId && topUp === 0) {
@@ -579,7 +606,7 @@ export function generateCsv(
       c.packageName,
       c.paid,
       c.pending,
-      c.method,
+      getDisplayPaymentMethod(c),
       ...(isPartnership ? [c.collectedBy] : []),
       c.type,
       c.dateTime,

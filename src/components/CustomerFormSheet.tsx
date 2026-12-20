@@ -1,5 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { X, Trash2, CheckCircle2, Clock } from 'lucide-react';
+import {
+  X,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  MapPin,
+  LocateFixed,
+  ExternalLink,
+  Image as ImageIcon,
+  Upload,
+  FileText,
+  Loader2,
+} from 'lucide-react';
 import type {
   AppSettings,
   CustomerRecord,
@@ -11,9 +23,12 @@ import {
   cleanPhoneDisplay,
   formatPKR,
   formatShortDateTime,
+  getDisplayPaymentMethod,
 } from '../utils/billing';
 import { CUSTOMER_TYPES, PAYMENT_METHODS } from '../utils/defaults';
+import { buildMapHref, compressImageFile } from '../utils/media';
 import { DeleteCustomerModal } from './DeleteCustomerModal';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface CustomerFormSheetProps {
   open: boolean;
@@ -23,6 +38,8 @@ interface CustomerFormSheetProps {
   onSave: (record: Omit<CustomerRecord, 'uid' | 'createdAt'>, existingUid?: string) => void;
   onDelete: (uid: string) => void;
   onRequestMarkPaid: (customer: CustomerRecord) => void;
+  onGeneratePdf?: (customer: CustomerRecord) => void;
+  readOnly?: boolean;
 }
 
 export function CustomerFormSheet({
@@ -33,6 +50,8 @@ export function CustomerFormSheet({
   onSave,
   onDelete,
   onRequestMarkPaid,
+  onGeneratePdf,
+  readOnly = false,
 }: CustomerFormSheetProps) {
   const defaultPkg = settings.packages[0]?.name ?? 'Eco-10';
   const defaultPartner = settings.partners[0]?.name ?? '';
@@ -42,20 +61,34 @@ export function CustomerFormSheet({
   const [packageName, setPackageName] = useState(defaultPkg);
   const [paid, setPaid] = useState('0');
   const [pending, setPending] = useState('0');
-  const [method, setMethod] = useState<PaymentMethod>('Easypaisa');
+  const [method, setMethod] = useState<PaymentMethod | ''>('');
   const [collectedBy, setCollectedBy] = useState(defaultPartner);
   const [type, setType] = useState<CustomerType>('Regular');
   const [dateTime, setDateTime] = useState('');
   const [phone, setPhone] = useState('');
   const [note, setNote] = useState('');
   const [topUp, setTopUp] = useState('0');
+  const [locationAddress, setLocationAddress] = useState('');
+  const [locationLat, setLocationLat] = useState<number | undefined>(undefined);
+  const [locationLng, setLocationLng] = useState<number | undefined>(undefined);
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [paymentScreenshot, setPaymentScreenshot] = useState('');
+  const [paymentScreenshotName, setPaymentScreenshotName] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState('');
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [pendingSavePayload, setPendingSavePayload] = useState<
+    Omit<CustomerRecord, 'uid' | 'createdAt'> | null
+  >(null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
     setDeleteModalOpen(false);
+    setPendingSavePayload(null);
+
+    setPreviewOpen(false);
+    setGpsLoading(false);
 
     if (customer) {
       setConnectionId(customer.connectionId);
@@ -63,26 +96,36 @@ export function CustomerFormSheet({
       setPackageName(customer.packageName || defaultPkg);
       setPaid(String(customer.paid ?? 0));
       setPending(String(customer.pending ?? 0));
-      setMethod(customer.method || 'Easypaisa');
+      setMethod(getDisplayPaymentMethod(customer) as PaymentMethod | '');
       setCollectedBy(customer.collectedBy || defaultPartner);
       setType(customer.type || 'Regular');
       setDateTime(customer.dateTime || '');
       setPhone(cleanPhoneDisplay(customer.phone));
       setNote(customer.note || '');
       setTopUp(String(customer.topUp ?? 0));
+      setLocationAddress(customer.locationAddress || '');
+      setLocationLat(customer.locationLat);
+      setLocationLng(customer.locationLng);
+      setPaymentScreenshot(customer.paymentScreenshot || '');
+      setPaymentScreenshotName(customer.paymentScreenshotName || '');
     } else {
       setConnectionId('');
       setName('');
       setPackageName(defaultPkg);
       setPaid('0');
       setPending('0');
-      setMethod('Easypaisa');
+      setMethod('');
       setCollectedBy(defaultPartner);
       setType('Regular');
       setDateTime(formatShortDateTime());
       setPhone('');
       setNote('');
       setTopUp('0');
+      setLocationAddress('');
+      setLocationLat(undefined);
+      setLocationLng(undefined);
+      setPaymentScreenshot('');
+      setPaymentScreenshotName('');
     }
   }, [open, customer, defaultPkg, defaultPartner]);
 
@@ -92,8 +135,52 @@ export function CustomerFormSheet({
   const pendingNum = Math.max(0, Number(pending) || 0);
   const paidNum = Math.max(0, Number(paid) || 0);
 
+  const mapHref = buildMapHref(locationAddress, locationLat, locationLng);
+
+  const handleUseCurrentLocation = () => {
+    if (readOnly) return;
+    setError('');
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setError('GPS location is not supported on this device/browser.');
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setLocationLat(lat);
+        setLocationLng(lng);
+        if (!locationAddress.trim()) {
+          setLocationAddress(`${lat}, ${lng}`);
+        }
+        setGpsLoading(false);
+      },
+      () => {
+        setGpsLoading(false);
+        setError('Could not access GPS location. Allow location permission or enter address manually.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleScreenshotChange = async (file: File | undefined) => {
+    if (!file || readOnly) return;
+    setError('');
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 900,
+        quality: 0.72,
+      });
+      setPaymentScreenshot(compressed);
+      setPaymentScreenshotName(file.name || 'payment-receipt.jpg');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not attach receipt image.');
+    }
+  };
+
   const handleMarkPaidNow = () => {
-    if (!customer || pendingNum <= 0) return;
+    if (!customer || pendingNum <= 0 || readOnly) return;
     onClose();
     onRequestMarkPaid({
       ...customer,
@@ -124,23 +211,37 @@ export function CustomerFormSheet({
       return;
     }
 
-    onSave(
-      {
-        connectionId: trimmedId,
-        name: trimmedName,
-        packageName: packageName.trim(),
-        paid: paidNum,
-        pending: pendingNum,
-        method,
-        collectedBy: settings.mode === 'partnership' ? collectedBy : '',
-        type,
-        dateTime: dateTime.trim(),
-        phone: cleanPhoneDisplay(phone),
-        note: note.trim(),
-        topUp: topUpNum,
-      },
-      customer?.uid
-    );
+    if (readOnly) {
+      onClose();
+      return;
+    }
+
+    setPendingSavePayload({
+      connectionId: trimmedId,
+      name: trimmedName,
+      packageName: packageName.trim(),
+      paid: paidNum,
+      pending: pendingNum,
+      method,
+      collectedBy: settings.mode === 'partnership' ? collectedBy : '',
+      type,
+      dateTime: dateTime.trim(),
+      phone: cleanPhoneDisplay(phone),
+      note: note.trim(),
+      topUp: topUpNum,
+      locationAddress: locationAddress.trim() || undefined,
+      locationLat,
+      locationLng,
+      paymentScreenshot: paymentScreenshot || undefined,
+      paymentScreenshotName: paymentScreenshotName || undefined,
+    });
+  };
+
+  const handleConfirmSave = () => {
+    if (!pendingSavePayload) return;
+    const payload = pendingSavePayload;
+    setPendingSavePayload(null);
+    onSave(payload, customer?.uid);
     onClose();
   };
 
@@ -168,7 +269,7 @@ export function CustomerFormSheet({
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 id="customer-form-title" className="text-lg font-semibold text-slate-900">
-                {customer ? 'Edit Customer' : 'Add Customer'}
+                {customer ? (readOnly ? 'Customer Details' : 'Edit Customer') : 'Add Customer'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Auto Buy Cost: <span className="font-mono tabular-nums font-medium text-slate-800">{formatPKR(autoBuyCost)}</span>
@@ -330,9 +431,10 @@ export function CustomerFormSheet({
               <select
                 id="cf-method"
                 value={method}
-                onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                onChange={(e) => setMethod(e.target.value as PaymentMethod | '')}
                 className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
               >
+                <option value="">— None (Unpaid / Empty)</option>
                 {PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -438,7 +540,127 @@ export function CustomerFormSheet({
             </div>
           </div>
 
-          {/* Row 7: Note */}
+          {/* Row 7: Location (Manual address + GPS capture + Map link) */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="cf-location" className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-slate-600" />
+                Location (Address / GPS)
+              </label>
+              {mapHref && (
+                <a
+                  href={mapHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-medium text-sky-700 hover:underline inline-flex items-center gap-1"
+                >
+                  Open Map
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="cf-location"
+                type="text"
+                disabled={readOnly}
+                value={locationAddress}
+                onChange={(e) => setLocationAddress(e.target.value)}
+                placeholder="Street address, landmark, or GPS coordinates"
+                className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+              />
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={handleUseCurrentLocation}
+                  disabled={gpsLoading}
+                  title="Use Current GPS Location"
+                  className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  {gpsLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LocateFixed className="w-4 h-4" />
+                  )}
+                  <span className="hidden sm:inline">Use Current Location</span>
+                </button>
+              )}
+            </div>
+            {typeof locationLat === 'number' && typeof locationLng === 'number' && (
+              <p className="text-[11px] font-mono text-slate-500">
+                GPS: {locationLat.toFixed(6)}, {locationLng.toFixed(6)}
+              </p>
+            )}
+          </div>
+
+          {/* Row 8: Payment Screenshot Attachment */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-slate-600" />
+                Payment Screenshot / Receipt
+              </span>
+              {paymentScreenshot && !readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaymentScreenshot('');
+                    setPaymentScreenshotName('');
+                  }}
+                  className="text-xs font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            {paymentScreenshot ? (
+              <div className="flex items-center gap-3 p-2 bg-white border border-slate-200 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  className="shrink-0 rounded-lg overflow-hidden border border-slate-200 cursor-pointer"
+                >
+                  <img
+                    src={paymentScreenshot}
+                    alt="Payment screenshot thumbnail"
+                    className="w-16 h-16 object-cover"
+                  />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium text-slate-800 truncate">
+                    {paymentScreenshotName || 'Payment receipt'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOpen(true)}
+                    className="text-xs text-sky-700 hover:underline mt-0.5 cursor-pointer"
+                  >
+                    Tap to view full screen
+                  </button>
+                </div>
+              </div>
+            ) : !readOnly ? (
+              <label className="min-h-[42px] px-3 rounded-xl border border-dashed border-slate-300 bg-white text-xs font-medium text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 cursor-pointer transition-colors">
+                <Upload className="w-4 h-4 text-slate-500" />
+                <span>Attach Payment Screenshot (EasyPaisa / JazzCash / Bank)</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    void handleScreenshotChange(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            ) : (
+              <p className="text-xs text-slate-400">No payment screenshot attached.</p>
+            )}
+          </div>
+
+          {/* Row 9: Note */}
           <div>
             <label htmlFor="cf-note" className="block text-xs font-medium text-slate-700 mb-1">
               Note
@@ -446,6 +668,7 @@ export function CustomerFormSheet({
             <textarea
               id="cf-note"
               rows={2}
+              disabled={readOnly}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Extra details, landmark, promise date..."
@@ -461,36 +684,95 @@ export function CustomerFormSheet({
         </form>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-between gap-3 shrink-0 pb-safe">
-          {customer ? (
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 shrink-0 pb-safe-nav">
+          <div className="flex items-center gap-2">
+            {customer && !readOnly ? (
+              <button
+                type="button"
+                onClick={() => setDeleteModalOpen(true)}
+                aria-label="Delete customer"
+                className="flex-1 sm:flex-none min-h-[42px] px-3 rounded-xl border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-200 flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {readOnly ? 'Close' : 'Cancel'}
+              </button>
+            )}
+
+            {customer && onGeneratePdf && (
+              <button
+                type="button"
+                onClick={() =>
+                  onGeneratePdf({
+                    ...customer,
+                    connectionId: connectionId.trim() || customer.connectionId,
+                    name: name.trim() || customer.name,
+                    packageName: packageName.trim(),
+                    paid: paidNum,
+                    pending: pendingNum,
+                    method,
+                    type,
+                    phone: cleanPhoneDisplay(phone),
+                    note: note.trim(),
+                    locationAddress: locationAddress.trim() || undefined,
+                    locationLat,
+                    locationLng,
+                    paymentScreenshot: paymentScreenshot || undefined,
+                    paymentScreenshotName: paymentScreenshotName || undefined,
+                  })
+                }
+                className="flex-1 sm:flex-none min-h-[42px] px-3 rounded-xl border border-slate-200 text-slate-800 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
+              >
+                <FileText className="w-4 h-4" />
+                Bill
+              </button>
+            )}
+          </div>
+
+          {!readOnly && (
             <button
-              type="button"
-              onClick={() => setDeleteModalOpen(true)}
-              aria-label="Delete customer"
-              className="min-h-[42px] px-3 rounded-xl border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-200 flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+              type="submit"
+              form="customer-edit-form"
+              className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
-              Delete
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
+              {customer ? 'Save Changes' : 'Save Customer'}
             </button>
           )}
-
-          <button
-            type="submit"
-            form="customer-edit-form"
-            className="min-h-[44px] px-6 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            {customer ? 'Save Changes' : 'Save Customer'}
-          </button>
         </div>
       </div>
+
+      {/* Fullscreen Payment Screenshot Viewer */}
+      {previewOpen && paymentScreenshot && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/90 flex flex-col items-center justify-center p-4"
+          onClick={() => setPreviewOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(false)}
+            aria-label="Close receipt preview"
+            className="self-end mb-3 min-h-[40px] px-3 rounded-xl bg-white/15 text-white text-xs font-medium inline-flex items-center gap-1.5 hover:bg-white/25 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+            Close
+          </button>
+          <img
+            src={paymentScreenshot}
+            alt="Full payment receipt"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[80vh] rounded-2xl object-contain bg-white"
+          />
+        </div>
+      )}
 
       <DeleteCustomerModal
         customer={deleteModalOpen ? customer : null}
@@ -500,6 +782,19 @@ export function CustomerFormSheet({
           onDelete(uid);
           onClose();
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingSavePayload)}
+        title={customer ? 'Save Customer Changes?' : 'Add This Customer?'}
+        description={
+          pendingSavePayload
+            ? `ID: ${pendingSavePayload.connectionId} · ${pendingSavePayload.name} · Package: ${pendingSavePayload.packageName || '-'} · Paid: ${formatPKR(pendingSavePayload.paid)} · Pending: ${formatPKR(pendingSavePayload.pending)} · Method: ${pendingSavePayload.method || '— (None)'}${pendingSavePayload.topUp > 0 ? ` · Top-Up: ${formatPKR(pendingSavePayload.topUp)}` : ''}`
+            : ''
+        }
+        confirmLabel={customer ? 'Confirm Update' : 'Confirm Add'}
+        onCancel={() => setPendingSavePayload(null)}
+        onConfirm={handleConfirmSave}
       />
     </div>
   );

@@ -332,7 +332,7 @@ export function ImportExportView({
                           <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-700">
                             {formatPKR(r.pending)}
                           </td>
-                          <td className="py-2 px-3">{r.method}</td>
+                          <td className="py-2 px-3">{r.method || <span className="text-slate-400">—</span>}</td>
                           <td className="py-2 px-3">{r.type}</td>
                           <td className="py-2 px-3 font-mono tabular-nums">{r.phone || '—'}</td>
                         </tr>

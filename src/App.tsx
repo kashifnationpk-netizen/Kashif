@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutGrid,
   Users,
@@ -7,6 +7,7 @@ import {
   Settings as SettingsIcon,
   Plus,
   Calendar,
+  Loader2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -20,8 +21,8 @@ import type {
   CustomerRecord,
   PartnerConfig,
   PaymentMethod,
-  SharedPartnerMember,
   StatusFilter,
+  WorkspaceMemberInfo,
 } from './types/billing';
 import {
   computeDashboardSummary,
@@ -40,27 +41,33 @@ import {
   getBillingCycleWindow,
   prepareNextMonthCustomers,
 } from './utils/months';
-import { createSeedCustomers } from './utils/defaults';
+import { createDefaultReceivingMethods, createSeedCustomers } from './utils/defaults';
 import { loadAppData, saveAppData } from './utils/storage';
 import {
-  clearCachedGoogleToken,
-  formatGoogleAuthError,
-  getGoogleAccessToken,
-  initGoogleAuth,
-  signInWithGoogle,
-  signOutGoogle,
-} from './services/googleAuth';
+  consumeGoogleRedirectResult,
+  isOfflineError,
+  logoutFirebase,
+  subscribeAuthState,
+  testFirestoreConnection,
+} from './services/firebase';
 import {
-  createLedgerInPrimaryDrive,
-  DriveApiError,
-  findAccessibleLedgerFiles,
-  getDriveFileMetadata,
-  readLedgerFromDrive,
-  revokePartnerAccess,
-  shareFileWithPartnerEmail,
-  updateLedgerInDrive,
-  type DriveFileMetadata,
-} from './services/googleDriveSync';
+  invitePartnerMember,
+  migrateLocalDataToWorkspace,
+  removePartnerMember,
+  resolveOrCreateWorkspace,
+  subscribeWorkspace,
+  syncActivityAdd,
+  syncArchiveAdd,
+  syncArchiveDelete,
+  syncCustomerDelete,
+  syncCustomersBatch,
+  syncCustomerUpsert,
+  syncReplaceAllCustomers,
+  syncWorkspaceSettings,
+  updatePartnerMemberRole,
+  type ActiveWorkspaceSession,
+} from './services/workspaceSync';
+import { AuthScreen } from './components/AuthScreen';
 import { SetupWizard } from './components/SetupWizard';
 import { DashboardView } from './components/DashboardView';
 import { CustomersView } from './components/CustomersView';
@@ -68,13 +75,18 @@ import { CustomerFormSheet } from './components/CustomerFormSheet';
 import { ImportExportView } from './components/ImportExportView';
 import { SettingsView } from './components/SettingsView';
 import { ActivityLogView } from './components/ActivityLogView';
-import { GoogleSyncCard } from './components/GoogleSyncCard';
+import {
+  TeamWorkspaceSection,
+  type CloudSyncStatus,
+} from './components/TeamWorkspaceSection';
 import { QuickTopUpModal } from './components/QuickTopUpModal';
 import { MarkPaidModal } from './components/MarkPaidModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MonthlyHistoryView } from './components/MonthlyHistoryView';
 import { CloseMonthModal, type CloseMonthOptions } from './components/CloseMonthModal';
+import { BillShareModal } from './components/BillShareModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 const DEFAULT_FILTERS: CustomerFilterState = {
   search: '',
@@ -101,20 +113,25 @@ const DESKTOP_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Layo
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
+function isAutostartBypass(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('autostart') === '1';
+}
+
 export default function App() {
   const [data, setData] = useState<AppData>(() => {
     const loaded = loadAppData();
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1' && !loaded.settings.setupComplete) {
-        return {
-          ...loaded,
-          settings: { ...loaded.settings, setupComplete: true },
-        };
-      }
+    if (isAutostartBypass() && !loaded.settings.setupComplete) {
+      return {
+        ...loaded,
+        settings: { ...loaded.settings, setupComplete: true },
+      };
     }
     return loaded;
   });
+
+  // Preserve a reference to initial local rows so owners can migrate them after sign-in
+  const initialLocalDataRef = useRef<AppData>(data);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [filters, setFilters] = useState<CustomerFilterState>(DEFAULT_FILTERS);
@@ -123,20 +140,31 @@ export default function App() {
   const [markPaidTarget, setMarkPaidTarget] = useState<CustomerRecord | null>(null);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [closeMonthOpen, setCloseMonthOpen] = useState(false);
+  const [billTarget, setBillTarget] = useState<CustomerRecord | null>(null);
+  const [exitDialogOpen, setExitDialogOpen] = useState(false);
   const [forceSetupWizard, setForceSetupWizard] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const exitingAppRef = useRef(false);
 
-  // Google Workspace Auth & Drive Sync state (access token held in memory only inside googleAuth.ts)
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [availableSharedFiles, setAvailableSharedFiles] = useState<DriveFileMetadata[]>([]);
-  const [availableOwnedFiles, setAvailableOwnedFiles] = useState<DriveFileMetadata[]>([]);
-  const [pendingInviteFileId] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    return new URLSearchParams(window.location.search).get('driveFile') ?? '';
+  // Firebase Auth & Firestore Shared Workspace state
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [offlineBypass, setOfflineBypass] = useState<boolean>(() => {
+    if (isAutostartBypass()) return true;
+    try {
+      return localStorage.getItem('easy_business_offline_mode') === '1';
+    } catch {
+      return false;
+    }
   });
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [workspaceSession, setWorkspaceSession] = useState<ActiveWorkspaceSession | null>(null);
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberInfo[]>([]);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('offline');
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [cloudCustomerCount, setCloudCustomerCount] = useState(0);
+  const [hasLoadedCloudCustomers, setHasLoadedCloudCustomers] = useState(false);
+  const settingsSyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveAppData(data);
@@ -144,41 +172,244 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3000);
+    const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Keep live navigation state for Android hardware / gesture Back button handler
+  const navStateRef = useRef({
+    activeTab,
+    billTarget,
+    formOpen,
+    markPaidTarget,
+    topUpOpen,
+    closeMonthOpen,
+    exitDialogOpen,
+  });
+  navStateRef.current = {
+    activeTab,
+    billTarget,
+    formOpen,
+    markPaidTarget,
+    topUpOpen,
+    closeMonthOpen,
+    exitDialogOpen,
+  };
+
   useEffect(() => {
-    return initGoogleAuth(
-      (user, token) => {
-        setGoogleUser(user);
-        setSyncError(null);
-        refreshAccessibleFiles(token);
-      },
-      () => {
-        setGoogleUser(null);
-      },
-      (errMessage) => {
-        setSyncError(errMessage);
+    if (typeof window === 'undefined') return;
+    // Push one guard entry so the first Back press always triggers popstate inside the app
+    const currentState = window.history.state as { easyBusinessGuard?: boolean } | null;
+    if (!currentState?.easyBusinessGuard) {
+      window.history.pushState({ easyBusinessGuard: true }, '');
+    }
+
+    const handlePopState = () => {
+      if (exitingAppRef.current) return;
+      const s = navStateRef.current;
+
+      if (s.exitDialogOpen) {
+        setExitDialogOpen(false);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
       }
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      if (s.billTarget) {
+        setBillTarget(null);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+      if (s.markPaidTarget) {
+        setMarkPaidTarget(null);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+      if (s.topUpOpen) {
+        setTopUpOpen(false);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+      if (s.closeMonthOpen) {
+        setCloseMonthOpen(false);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+      if (s.formOpen) {
+        setFormOpen(false);
+        setEditingCustomer(null);
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+      if (s.activeTab !== 'overview') {
+        setActiveTab('overview');
+        window.history.pushState({ easyBusinessGuard: true }, '');
+        return;
+      }
+
+      // Already on Home (overview) -> ask before closing app
+      setExitDialogOpen(true);
+      window.history.pushState({ easyBusinessGuard: true }, '');
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Listen to Firebase Auth state & resolve shared or personal workspace
+  useEffect(() => {
+    let unsubWorkspace: (() => void) | null = null;
+    let cancelled = false;
+
+    void consumeGoogleRedirectResult();
+
+    const unsubAuth = subscribeAuthState(async (user) => {
+      if (unsubWorkspace) {
+        unsubWorkspace();
+        unsubWorkspace = null;
+      }
+
+      if (!user) {
+        setAuthUser(null);
+        setWorkspaceSession(null);
+        setWorkspaceMembers([]);
+        setCloudCustomerCount(0);
+        setHasLoadedCloudCustomers(false);
+        setSyncStatus('offline');
+        setSyncMessage(null);
+        setAuthReady(true);
+        return;
+      }
+
+      setAuthUser(user);
+      setOfflineBypass(false);
+      setShowAuthModal(false);
+      setSyncStatus('connecting');
+      setSyncMessage(null);
+      try {
+        localStorage.removeItem('easy_business_offline_mode');
+      } catch {
+        // Ignore storage errors
+      }
+
+      try {
+        const reachable = await testFirestoreConnection();
+        if (!reachable && !cancelled) {
+          setSyncStatus('offline');
+          setSyncMessage('You appear offline. Showing locally cached data.');
+          setAuthReady(true);
+          return;
+        }
+
+        const session = await resolveOrCreateWorkspace(user, initialLocalDataRef.current);
+        if (cancelled) return;
+
+        setWorkspaceSession(session);
+        setSyncStatus('syncing');
+        setAuthReady(true);
+
+        // If owner just created a brand-new account, keep workspace usable without wizard wall
+        setData((prev) =>
+          prev.settings.setupComplete
+            ? prev
+            : { ...prev, settings: { ...prev.settings, setupComplete: true } }
+        );
+
+        unsubWorkspace = subscribeWorkspace(session.workspaceId, {
+          onSettings: (remoteSettings, remoteBusinessName) => {
+            setData((prev) => ({
+              ...prev,
+              settings: {
+                ...prev.settings,
+                ...remoteSettings,
+                businessName: remoteBusinessName || remoteSettings.businessName || prev.settings.businessName,
+                receivingMethods: {
+                  easypaisa: {
+                    ...createDefaultReceivingMethods().easypaisa,
+                    ...(remoteSettings.receivingMethods?.easypaisa ?? {}),
+                  },
+                  jazzcash: {
+                    ...createDefaultReceivingMethods().jazzcash,
+                    ...(remoteSettings.receivingMethods?.jazzcash ?? {}),
+                  },
+                  raast: {
+                    ...createDefaultReceivingMethods().raast,
+                    ...(remoteSettings.receivingMethods?.raast ?? {}),
+                  },
+                  bank: {
+                    ...createDefaultReceivingMethods().bank,
+                    ...(remoteSettings.receivingMethods?.bank ?? {}),
+                  },
+                },
+                setupComplete: true,
+              },
+            }));
+            setSyncStatus('synced');
+          },
+          onCustomers: (remoteCustomers) => {
+            setCloudCustomerCount(remoteCustomers.length);
+            setHasLoadedCloudCustomers(true);
+            // If cloud has data OR this is a partner's shared workspace, reflect cloud as truth
+            setData((prev) => {
+              if (remoteCustomers.length > 0 || session.isSharedWorkspace) {
+                return { ...prev, customers: remoteCustomers };
+              }
+              return prev;
+            });
+            setSyncStatus('synced');
+          },
+          onActivity: (remoteActivity) => {
+            setData((prev) => {
+              if (remoteActivity.length > 0 || session.isSharedWorkspace) {
+                return { ...prev, activityLog: remoteActivity };
+              }
+              return prev;
+            });
+          },
+          onArchives: (remoteArchives) => {
+            setData((prev) => {
+              if (remoteArchives.length > 0 || session.isSharedWorkspace) {
+                return { ...prev, monthlyArchives: remoteArchives };
+              }
+              return prev;
+            });
+          },
+          onMembers: (remoteMembers) => {
+            setWorkspaceMembers(remoteMembers);
+          },
+          onError: (msg) => {
+            setSyncStatus(isOfflineError(msg) ? 'offline' : 'error');
+            setSyncMessage(msg);
+          },
+        });
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Could not connect to cloud workspace.';
+        setSyncStatus(isOfflineError(err) ? 'offline' : 'error');
+        setSyncMessage(msg);
+        setAuthReady(true);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubAuth();
+      if (unsubWorkspace) unsubWorkspace();
+      if (settingsSyncTimerRef.current) {
+        window.clearTimeout(settingsSyncTimerRef.current);
+      }
+    };
   }, []);
 
   const showToast = (message: string) => setToast(message);
 
-  // Determine who is currently making edits (Google identity when signed in, else local partner/owner)
+  const isReadOnly = workspaceSession?.role === 'viewer';
+  const canSyncCloud = Boolean(workspaceSession) && !isReadOnly;
+
   const currentActor: ActorInfo = useMemo(() => {
-    if (googleUser) {
-      const email = googleUser.email ?? undefined;
-      const ownerEmail = data.settings.syncMeta?.primaryOwnerEmail;
-      const isOwner =
-        !ownerEmail ||
-        (Boolean(email) && ownerEmail.toLowerCase() === email!.toLowerCase());
+    if (workspaceSession) {
       return {
-        name: googleUser.displayName || googleUser.email || 'Google User',
-        email,
-        role: isOwner ? 'owner' : 'partner',
+        name: workspaceSession.displayName,
+        email: workspaceSession.email,
+        role: workspaceSession.role === 'owner' ? 'owner' : 'partner',
       };
     }
 
@@ -190,7 +421,7 @@ export default function App() {
       name: fallbackName,
       role: 'local',
     };
-  }, [googleUser, data.settings]);
+  }, [workspaceSession, data.settings]);
 
   const summary = useMemo(
     () => computeDashboardSummary(data.customers, data.settings),
@@ -222,455 +453,168 @@ export default function App() {
     [monthlyArchives, currentCycle]
   );
 
-  // Helper to attach an Activity Log entry to any state mutation
+  const runCloudTask = (task: Promise<unknown>, fallbackError = 'Cloud sync failed.') => {
+    if (!canSyncCloud) return;
+    setSyncStatus('syncing');
+    task
+      .then(() => {
+        setSyncStatus('synced');
+        setSyncMessage(null);
+      })
+      .catch((err) => {
+        setSyncStatus(isOfflineError(err) ? 'offline' : 'error');
+        setSyncMessage(err instanceof Error ? err.message : fallbackError);
+      });
+  };
+
   const withActivity = (
     prev: AppData,
     action: ActivityAction,
     target: string,
     details: string
-  ) => appendActivityLog(prev.activityLog, createActivityEntry(currentActor, action, target, details));
+  ) => {
+    const entry = createActivityEntry(currentActor, action, target, details);
+    if (workspaceSession && !isReadOnly) {
+      runCloudTask(syncActivityAdd(workspaceSession.workspaceId, entry));
+    }
+    return appendActivityLog(prev.activityLog, entry);
+  };
+
+  const scheduleCloudSettingsSync = (nextSettings: AppSettings) => {
+    if (!workspaceSession || isReadOnly) return;
+    if (settingsSyncTimerRef.current) {
+      window.clearTimeout(settingsSyncTimerRef.current);
+    }
+    settingsSyncTimerRef.current = window.setTimeout(() => {
+      runCloudTask(syncWorkspaceSettings(workspaceSession.workspaceId, nextSettings));
+    }, 350);
+  };
 
   // ---------------------------------------------------------------------------
-  // Google Auth & Drive Sync Handlers
+  // Auth & Team Workspace Handlers
   // ---------------------------------------------------------------------------
 
-  const handleDriveError = (err: unknown) => {
-    if (err instanceof DriveApiError && err.status === 401) {
-      clearCachedGoogleToken();
-      setGoogleUser(null);
-      setSyncError('Google session expired. Please sign in with Google again.');
-      return;
-    }
-    const msg = err instanceof Error ? err.message : 'Google Drive action failed.';
-    setSyncError(msg);
-  };
-
-  const refreshAccessibleFiles = async (tokenOverride?: string) => {
-    const token = tokenOverride ?? getGoogleAccessToken();
-    if (!token) return;
-    setIsSyncing(true);
-    setSyncError(null);
+  const handleContinueOffline = () => {
+    setOfflineBypass(true);
+    setShowAuthModal(false);
     try {
-      const files = await findAccessibleLedgerFiles(token);
-      setAvailableSharedFiles(files.sharedWithMe);
-      setAvailableOwnedFiles(files.ownedByMe);
-    } catch (err) {
-      handleDriveError(err);
-    } finally {
-      setIsSyncing(false);
+      localStorage.setItem('easy_business_offline_mode', '1');
+    } catch {
+      // Ignore storage errors
     }
+    showToast('Working offline on this device.');
   };
 
-  const handleGoogleSignIn = async () => {
-    setIsGoogleSigningIn(true);
-    setSyncError(null);
+  const handleSignOut = async () => {
+    await logoutFirebase();
+    setOfflineBypass(false);
+    setShowAuthModal(false);
+    setWorkspaceSession(null);
+    setWorkspaceMembers([]);
     try {
-      const signInResult = await signInWithGoogle();
-      if (!signInResult) {
-        // Redirect flow started on standalone mobile app
-        return;
-      }
-      const { user, accessToken } = signInResult;
-      setGoogleUser(user);
-      setActiveTab('settings');
-
-      // Ensure setup screen doesn't block Google users
-      if (!data.settings.setupComplete || forceSetupWizard) {
-        setData((prev) => ({
-          ...prev,
-          settings: { ...prev.settings, setupComplete: true },
-        }));
-        setForceSetupWizard(false);
-      }
-
-      // If opened via partner invite link (?driveFile=...), load directly from the primary owner's file!
-      if (pendingInviteFileId) {
-        try {
-          const { data: remote, metadata } = await readLedgerFromDrive(
-            accessToken,
-            pendingInviteFileId
-          );
-          const owner = metadata.owners?.[0];
-          const entry = createActivityEntry(
-            {
-              name: user.displayName || user.email || 'Partner',
-              email: user.email ?? undefined,
-              role: metadata.ownedByMe ? 'owner' : 'partner',
-            },
-            'sync_pull',
-            metadata.name,
-            `Connected to shared ledger owned by ${owner?.emailAddress || 'primary owner'}`
-          );
-          setData({
-            settings: {
-              ...remote.settings,
-              setupComplete: true,
-              syncMeta: {
-                driveFileId: metadata.id,
-                driveFileName: metadata.name,
-                primaryOwnerEmail:
-                  owner?.emailAddress || remote.settings.syncMeta?.primaryOwnerEmail,
-                primaryOwnerName:
-                  owner?.displayName || remote.settings.syncMeta?.primaryOwnerName,
-                lastSyncedAt: new Date().toISOString(),
-                remoteModifiedTime: metadata.modifiedTime,
-              },
-            },
-            customers: remote.customers,
-            activityLog: appendActivityLog(remote.activityLog, entry),
-          });
-          showToast(`Connected to shared ledger (${owner?.emailAddress || 'Partner'}).`);
-          setActiveTab('overview');
-          return;
-        } catch (inviteErr) {
-          handleDriveError(inviteErr);
-        }
-      }
-
-      await refreshAccessibleFiles(accessToken);
-      showToast(`Signed in as ${user.displayName || user.email}.`);
-    } catch (err) {
-      setSyncError(formatGoogleAuthError(err));
-    } finally {
-      setIsGoogleSigningIn(false);
+      localStorage.removeItem('easy_business_offline_mode');
+    } catch {
+      // Ignore
     }
+    showToast('Signed out of Easy Business.');
   };
 
-  const handleGoogleSignOut = async () => {
-    await signOutGoogle();
-    setGoogleUser(null);
-    setAvailableSharedFiles([]);
-    setAvailableOwnedFiles([]);
-    setSyncError(null);
-    showToast('Signed out of Google.');
-  };
-
-  const handleCreatePrimaryFile = async () => {
-    const token = getGoogleAccessToken();
-    if (!token || !googleUser) {
-      setSyncError('Please sign in with Google first.');
-      return;
+  const handleInvitePartner = async (
+    name: string,
+    email: string,
+    role: 'editor' | 'viewer'
+  ) => {
+    if (!workspaceSession || workspaceSession.role !== 'owner') {
+      throw new Error('Only the workspace owner can invite partners.');
     }
-    setIsSyncing(true);
-    setSyncError(null);
-    try {
-      const syncEntry = createActivityEntry(
-        currentActor,
-        'sync_push',
-        'NetBill-Shared-Data.json',
-        `Created primary Google Drive ledger (${data.customers.length} customers)`
-      );
-      const payload: AppData = {
-        ...data,
-        settings: {
-          ...data.settings,
-          syncMeta: {
-            primaryOwnerEmail: googleUser.email ?? undefined,
-            primaryOwnerName: googleUser.displayName ?? undefined,
-            lastSyncedAt: new Date().toISOString(),
-          },
-        },
-        activityLog: appendActivityLog(data.activityLog, syncEntry),
-      };
-
-      const created = await createLedgerInPrimaryDrive(token, payload);
-      setData({
-        ...payload,
-        settings: {
-          ...payload.settings,
-          syncMeta: {
-            driveFileId: created.id,
-            driveFileName: created.name,
-            primaryOwnerEmail: googleUser.email ?? undefined,
-            primaryOwnerName: googleUser.displayName ?? undefined,
-            lastSyncedAt: new Date().toISOString(),
-            remoteModifiedTime: created.modifiedTime,
-          },
-        },
-      });
-      showToast('Created shared ledger in your Google Drive.');
-    } catch (err) {
-      handleDriveError(err);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleConnectExistingFile = async (fileId: string) => {
-    const token = getGoogleAccessToken();
-    if (!token || !googleUser) {
-      setSyncError('Please sign in with Google first.');
-      return;
-    }
-    setIsSyncing(true);
-    setSyncError(null);
-    try {
-      const { data: remote, metadata } = await readLedgerFromDrive(token, fileId);
-      const owner = metadata.owners?.[0];
-      const pullEntry = createActivityEntry(
-        {
-          name: googleUser.displayName || googleUser.email || 'User',
-          email: googleUser.email ?? undefined,
-          role: metadata.ownedByMe ? 'owner' : 'partner',
-        },
-        'sync_pull',
-        metadata.name,
-        `Connected directly to ${metadata.ownedByMe ? 'your' : owner?.emailAddress || "partner's"} Google Drive file`
-      );
-      setData({
-        settings: {
-          ...remote.settings,
-          setupComplete: true,
-          syncMeta: {
-            driveFileId: metadata.id,
-            driveFileName: metadata.name,
-            primaryOwnerEmail:
-              owner?.emailAddress || remote.settings.syncMeta?.primaryOwnerEmail,
-            primaryOwnerName:
-              owner?.displayName || remote.settings.syncMeta?.primaryOwnerName,
-            lastSyncedAt: new Date().toISOString(),
-            remoteModifiedTime: metadata.modifiedTime,
-          },
-        },
-        customers: remote.customers,
-        activityLog: appendActivityLog(remote.activityLog, pullEntry),
-      });
-      showToast('Connected to shared Google Drive ledger.');
-    } catch (err) {
-      handleDriveError(err);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handlePushToDrive = async () => {
-    const token = getGoogleAccessToken();
-    const fileId = data.settings.syncMeta?.driveFileId;
-    if (!token || !fileId) {
-      setSyncError('Sign in and connect a Drive file first.');
-      return;
-    }
-    setIsSyncing(true);
-    setSyncError(null);
-    try {
-      // Conflict check: warn if partner saved a newer version since our last pull/push
-      const latestMeta = await getDriveFileMetadata(token, fileId);
-      const lastKnown = data.settings.syncMeta?.remoteModifiedTime;
-      if (lastKnown && latestMeta.modifiedTime && latestMeta.modifiedTime !== lastKnown) {
-        setSyncError(
-          'Your partner saved newer changes in Google Drive. Please tap "Pull Latest Changes" first so you do not overwrite their updates.'
-        );
-        return;
-      }
-
-      const syncEntry = createActivityEntry(
-        currentActor,
-        'sync_push',
-        latestMeta.name,
-        `Saved ${data.customers.length} customers to ${latestMeta.ownedByMe ? 'your' : "primary owner's"} Drive`
-      );
-      const payload: AppData = {
-        ...data,
-        activityLog: appendActivityLog(data.activityLog, syncEntry),
-      };
-      const updated = await updateLedgerInDrive(token, fileId, payload);
-      setData({
-        ...payload,
-        settings: {
-          ...payload.settings,
-          syncMeta: {
-            ...payload.settings.syncMeta,
-            driveFileId: updated.id,
-            driveFileName: updated.name,
-            lastSyncedAt: new Date().toISOString(),
-            remoteModifiedTime: updated.modifiedTime,
-          },
-        },
-      });
-      showToast('Saved changes to primary Google Drive.');
-    } catch (err) {
-      handleDriveError(err);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handlePullFromDrive = async () => {
-    const token = getGoogleAccessToken();
-    const fileId = data.settings.syncMeta?.driveFileId;
-    if (!token || !fileId) {
-      setSyncError('Sign in and connect a Drive file first.');
-      return;
-    }
-    setIsSyncing(true);
-    setSyncError(null);
-    try {
-      const { data: remote, metadata } = await readLedgerFromDrive(token, fileId);
-      const owner = metadata.owners?.[0];
-      setData({
-        settings: {
-          ...remote.settings,
-          setupComplete: true,
-          syncMeta: {
-            driveFileId: metadata.id,
-            driveFileName: metadata.name,
-            primaryOwnerEmail:
-              owner?.emailAddress || remote.settings.syncMeta?.primaryOwnerEmail,
-            primaryOwnerName:
-              owner?.displayName || remote.settings.syncMeta?.primaryOwnerName,
-            lastSyncedAt: new Date().toISOString(),
-            remoteModifiedTime: metadata.modifiedTime,
-          },
-        },
-        customers: remote.customers,
-        activityLog: remote.activityLog,
-      });
-      showToast(`Loaded latest changes (${remote.customers.length} customers).`);
-    } catch (err) {
-      handleDriveError(err);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleAddPartnerAccess = async (partner: {
-    name: string;
-    email: string;
-    phone: string;
-  }) => {
-    const token = getGoogleAccessToken();
-    const fileId = data.settings.syncMeta?.driveFileId;
-    setSyncError(null);
-
-    let permissionId: string | undefined;
-    let accessStatus: SharedPartnerMember['accessStatus'] = 'pending-email';
-
-    if (partner.email) {
-      if (!token || !fileId) {
-        setSyncError('Please sign in and connect your primary Drive file first.');
-        return;
-      }
-      setIsSyncing(true);
-      try {
-        const perm = await shareFileWithPartnerEmail(token, fileId, partner.email);
-        permissionId = perm.id;
-        accessStatus = 'shared';
-      } catch (err) {
-        handleDriveError(err);
-        setIsSyncing(false);
-        return;
-      } finally {
-        setIsSyncing(false);
-      }
-    }
-
-    const newMember: SharedPartnerMember = {
-      id: createUid('member'),
-      name: partner.name,
-      email: partner.email || undefined,
-      phone: partner.phone || undefined,
-      permissionId,
-      role: 'editor',
-      accessStatus,
-      addedAt: new Date().toISOString(),
-      addedBy: currentActor.name,
-    };
-
-    const updatedData: AppData = {
-      ...data,
-      settings: {
-        ...data.settings,
-        sharedPartners: [...(data.settings.sharedPartners ?? []), newMember],
-      },
-      activityLog: withActivity(
-        data,
-        'share_access',
-        partner.name,
-        partner.email
-          ? `Granted full Editor access to ${partner.email} on primary Drive file`
-          : `Saved contact (${partner.phone}) — waiting for Gmail address to share Drive access`
-      ),
-    };
-
-    setData(updatedData);
-
-    // Keep Drive file's embedded partner list & activity log updated when owner shares
-    if (partner.email && token && fileId) {
-      try {
-        const updatedMeta = await updateLedgerInDrive(token, fileId, updatedData);
-        setData((prev) => ({
-          ...prev,
-          settings: {
-            ...prev.settings,
-            syncMeta: {
-              ...prev.settings.syncMeta,
-              lastSyncedAt: new Date().toISOString(),
-              remoteModifiedTime: updatedMeta.modifiedTime,
-            },
-          },
-        }));
-      } catch {
-        // Permission was already granted; manual Save will update JSON metadata
-      }
-    }
-
-    showToast(
-      partner.email
-        ? `Shared full access with ${partner.name} (${partner.email}).`
-        : `Added ${partner.name}. Tap Invite to ask for their Gmail.`
+    await invitePartnerMember({
+      workspaceId: workspaceSession.workspaceId,
+      businessName: data.settings.businessName || 'Easy Business',
+      ownerId: workspaceSession.ownerId,
+      ownerEmail: workspaceSession.ownerEmail,
+      addedByName: currentActor.name,
+      partnerName: name,
+      partnerEmail: email,
+      role,
+    });
+    const entry = createActivityEntry(
+      currentActor,
+      'share_access',
+      name || email,
+      `Granted ${role} access to ${email.trim().toLowerCase()}`
     );
-  };
-
-  const handleRemovePartnerAccess = async (member: SharedPartnerMember) => {
-    const token = getGoogleAccessToken();
-    const fileId = data.settings.syncMeta?.driveFileId;
-    setSyncError(null);
-
-    if (member.permissionId && token && fileId) {
-      setIsSyncing(true);
-      try {
-        await revokePartnerAccess(token, fileId, member.permissionId);
-      } catch (err) {
-        handleDriveError(err);
-        setIsSyncing(false);
-        return;
-      } finally {
-        setIsSyncing(false);
-      }
-    }
-
     setData((prev) => ({
       ...prev,
-      settings: {
-        ...prev.settings,
-        sharedPartners: (prev.settings.sharedPartners ?? []).filter(
-          (m) => m.id !== member.id
-        ),
-      },
-      activityLog: withActivity(
-        prev,
-        'revoke_access',
-        member.name,
-        `Removed shared access${member.email ? ` for ${member.email}` : ''}`
-      ),
+      activityLog: appendActivityLog(prev.activityLog, entry),
     }));
+    runCloudTask(syncActivityAdd(workspaceSession.workspaceId, entry));
+    showToast(`Added ${email.trim().toLowerCase()} as ${role}.`);
+  };
+
+  const handleUpdateMemberRole = async (
+    member: WorkspaceMemberInfo,
+    role: 'editor' | 'viewer'
+  ) => {
+    if (!workspaceSession || workspaceSession.role !== 'owner') return;
+    await updatePartnerMemberRole({
+      workspaceId: workspaceSession.workspaceId,
+      partnerEmail: member.email,
+      partnerName: member.name,
+      role,
+      businessName: data.settings.businessName || 'Easy Business',
+      ownerId: workspaceSession.ownerId,
+      ownerEmail: workspaceSession.ownerEmail,
+    });
+    showToast(`Updated ${member.name} to ${role}.`);
+  };
+
+  const handleRemoveMember = async (member: WorkspaceMemberInfo) => {
+    if (!workspaceSession || workspaceSession.role !== 'owner') return;
+    await removePartnerMember(workspaceSession.workspaceId, member.email);
+    const entry = createActivityEntry(
+      currentActor,
+      'revoke_access',
+      member.name,
+      `Removed workspace access for ${member.email}`
+    );
+    setData((prev) => ({
+      ...prev,
+      activityLog: appendActivityLog(prev.activityLog, entry),
+    }));
+    runCloudTask(syncActivityAdd(workspaceSession.workspaceId, entry));
     showToast(`Removed access for ${member.name}.`);
   };
 
-  const handleDisconnectFile = () => {
-    setData((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        syncMeta: undefined,
-      },
-    }));
-    refreshAccessibleFiles();
-    showToast('Disconnected active Drive file. Your local data is still safe.');
+  const handleMigrateLocalToCloud = async () => {
+    if (!workspaceSession || workspaceSession.role !== 'owner') return;
+    setSyncStatus('syncing');
+    const count = await migrateLocalDataToWorkspace(workspaceSession.workspaceId, data);
+    setCloudCustomerCount(count);
+    setSyncStatus('synced');
+    showToast(`Uploaded ${count} local rows to cloud.`);
   };
 
   // ---------------------------------------------------------------------------
-  // Core Billing CRUD + Automatic Activity Logging
+  // Bill Share Modal Handler (PDF & Image + WhatsApp)
+  // ---------------------------------------------------------------------------
+
+  const handleOpenBill = (customer: CustomerRecord) => {
+    setBillTarget(customer);
+  };
+
+  const handleConfirmExit = () => {
+    exitingAppRef.current = true;
+    setExitDialogOpen(false);
+    try {
+      window.close();
+    } catch {
+      // Ignore if browser blocks window.close()
+    }
+    window.history.go(-2);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Core Billing CRUD + Automatic Activity Logging & Cloud Sync
   // ---------------------------------------------------------------------------
 
   const handleCompleteSetup = (config: {
@@ -703,13 +647,27 @@ export default function App() {
       activityLog: appendActivityLog(
         data.activityLog,
         createActivityEntry(
-          { name: config.partners[0]?.name || 'Owner', role: 'local' },
+          currentActor,
           'update_settings',
           config.businessName,
           `Setup completed (${config.mode === 'partnership' ? 'Partnership' : 'Solo'} mode)`
         )
       ),
     });
+
+    if (workspaceSession && !isReadOnly) {
+      scheduleCloudSettingsSync(nextSettings);
+      if (config.loadDemoData) {
+        runCloudTask(
+          syncReplaceAllCustomers(
+            workspaceSession.workspaceId,
+            data.customers.map((c) => c.uid),
+            nextCustomers
+          )
+        );
+      }
+    }
+
     setFilters(DEFAULT_FILTERS);
     setForceSetupWizard(false);
     setActiveTab('overview');
@@ -724,6 +682,10 @@ export default function App() {
       action?: 'update_settings' | 'update_packages' | 'update_partners' | 'update_opening_balance';
     }
   ) => {
+    if (isReadOnly) {
+      showToast('View-only partner access cannot modify settings.');
+      return;
+    }
     setData((prev) => ({
       ...prev,
       settings: nextSettings,
@@ -731,12 +693,17 @@ export default function App() {
         ? withActivity(prev, logReason.action ?? 'update_settings', logReason.target, logReason.details)
         : prev.activityLog,
     }));
+    scheduleCloudSettingsSync(nextSettings);
     if (nextSettings.mode === 'solo' && filters.partner !== 'all') {
       setFilters((prev) => ({ ...prev, partner: 'all' }));
     }
   };
 
   const handleOpenAddCustomer = () => {
+    if (isReadOnly) {
+      showToast('View-only access cannot add customers.');
+      return;
+    }
     setEditingCustomer(null);
     setFormOpen(true);
   };
@@ -750,23 +717,24 @@ export default function App() {
     payload: Omit<CustomerRecord, 'uid' | 'createdAt'>,
     existingUid?: string
   ) => {
+    if (isReadOnly) return;
     const nowIso = new Date().toISOString();
     if (existingUid) {
+      const existing = data.customers.find((c) => c.uid === existingUid);
+      const updatedRecord: CustomerRecord = {
+        ...(existing ?? { uid: existingUid, createdAt: Date.now() }),
+        ...payload,
+        uid: existingUid,
+        createdAt: existing?.createdAt ?? Date.now(),
+        lastModifiedBy: currentActor.name,
+        lastModifiedAt: nowIso,
+      };
       setData((prev) => {
         const before = prev.customers.find((c) => c.uid === existingUid);
         const diff = before ? describeCustomerDiff(before, payload) : 'Updated customer';
         return {
           ...prev,
-          customers: prev.customers.map((c) =>
-            c.uid === existingUid
-              ? {
-                  ...c,
-                  ...payload,
-                  lastModifiedBy: currentActor.name,
-                  lastModifiedAt: nowIso,
-                }
-              : c
-          ),
+          customers: prev.customers.map((c) => (c.uid === existingUid ? updatedRecord : c)),
           activityLog: withActivity(
             prev,
             'edit_customer',
@@ -775,6 +743,9 @@ export default function App() {
           ),
         };
       });
+      if (workspaceSession) {
+        runCloudTask(syncCustomerUpsert(workspaceSession.workspaceId, updatedRecord));
+      }
       showToast(`Updated ${payload.name}.`);
     } else {
       const nextRecord: CustomerRecord = {
@@ -794,11 +765,15 @@ export default function App() {
           `${payload.packageName || 'No package'} · ${payload.type} · Paid ${formatPKR(payload.paid)} · Pending ${formatPKR(payload.pending)}`
         ),
       }));
+      if (workspaceSession) {
+        runCloudTask(syncCustomerUpsert(workspaceSession.workspaceId, nextRecord));
+      }
       showToast(`Added ${payload.name}.`);
     }
   };
 
   const handleDeleteCustomer = (uid: string) => {
+    if (isReadOnly) return;
     const target = data.customers.find((c) => c.uid === uid);
     setData((prev) => ({
       ...prev,
@@ -812,11 +787,14 @@ export default function App() {
           )
         : prev.activityLog,
     }));
+    if (workspaceSession) {
+      runCloudTask(syncCustomerDelete(workspaceSession.workspaceId, uid));
+    }
     showToast(target ? `Deleted ${target.name}.` : 'Customer deleted.');
   };
 
   const handleRequestMarkPaid = (customer: CustomerRecord) => {
-    if (customer.pending <= 0) return;
+    if (isReadOnly || customer.pending <= 0) return;
     setMarkPaidTarget(customer);
   };
 
@@ -825,27 +803,24 @@ export default function App() {
     method: PaymentMethod,
     dateTime: string
   ) => {
-    if (customer.pending <= 0) {
+    if (isReadOnly || customer.pending <= 0) {
       setMarkPaidTarget(null);
       return;
     }
     const paidNow = customer.pending;
     const nowIso = new Date().toISOString();
+    const updatedRecord: CustomerRecord = {
+      ...markCustomerAsPaid(
+        { ...customer, paid: customer.paid, pending: customer.pending },
+        method,
+        dateTime
+      ),
+      lastModifiedBy: currentActor.name,
+      lastModifiedAt: nowIso,
+    };
     setData((prev) => ({
       ...prev,
-      customers: prev.customers.map((c) =>
-        c.uid === customer.uid
-          ? {
-              ...markCustomerAsPaid(
-                { ...c, paid: customer.paid, pending: customer.pending },
-                method,
-                dateTime
-              ),
-              lastModifiedBy: currentActor.name,
-              lastModifiedAt: nowIso,
-            }
-          : c
-      ),
+      customers: prev.customers.map((c) => (c.uid === customer.uid ? updatedRecord : c)),
       activityLog: withActivity(
         prev,
         'mark_paid',
@@ -853,11 +828,15 @@ export default function App() {
         `Pending ${formatPKR(paidNow)} → Paid via ${method}`
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(syncCustomerUpsert(workspaceSession.workspaceId, updatedRecord));
+    }
     setMarkPaidTarget(null);
     showToast(`Marked ${customer.name} paid (${formatPKR(paidNow)} · ${method}).`);
   };
 
   const handleAddTopUp = (amount: number, dateTime: string, note: string) => {
+    if (isReadOnly) return;
     const entry: CustomerRecord = {
       uid: createUid('topup'),
       connectionId: 'top-up',
@@ -889,6 +868,9 @@ export default function App() {
         `Added ${formatPKR(amount)}${note ? ` · ${note}` : ''}`
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(syncCustomerUpsert(workspaceSession.workspaceId, entry));
+    }
     showToast(`Added panel top-up of ${formatPKR(amount)}.`);
   };
 
@@ -911,9 +893,15 @@ export default function App() {
     records: CustomerRecord[],
     mode: 'merge' | 'replace'
   ) => {
+    if (isReadOnly) {
+      showToast('View-only access cannot import records.');
+      return;
+    }
+    const existingUids = data.customers.map((c) => c.uid);
+    const nextCustomers = mode === 'replace' ? records : [...records, ...data.customers];
     setData((prev) => ({
       ...prev,
-      customers: mode === 'replace' ? records : [...records, ...prev.customers],
+      customers: nextCustomers,
       activityLog: withActivity(
         prev,
         'import_data',
@@ -921,21 +909,54 @@ export default function App() {
         mode === 'replace' ? 'Replaced all existing records via import' : 'Merged imported rows into ledger'
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(
+        mode === 'replace'
+          ? syncReplaceAllCustomers(workspaceSession.workspaceId, existingUids, records)
+          : syncCustomersBatch(workspaceSession.workspaceId, records)
+      );
+    }
     showToast(`Imported ${records.length} rows (${mode === 'replace' ? 'replaced' : 'added'}).`);
     setActiveTab('customers');
   };
 
   const handleRestoreBackup = (backup: AppData) => {
-    setData((prev) => ({
-      settings: {
-        ...backup.settings,
-        billingCycleExpiryDay: backup.settings.billingCycleExpiryDay ?? 9,
-        setupComplete: true,
+    if (isReadOnly) {
+      showToast('View-only access cannot restore backups.');
+      return;
+    }
+    const existingUids = data.customers.map((c) => c.uid);
+    const nextSettings: AppSettings = {
+      ...backup.settings,
+      billingCycleExpiryDay: backup.settings.billingCycleExpiryDay ?? 9,
+      receivingMethods: {
+        easypaisa: {
+          ...createDefaultReceivingMethods().easypaisa,
+          ...(backup.settings.receivingMethods?.easypaisa ?? {}),
+        },
+        jazzcash: {
+          ...createDefaultReceivingMethods().jazzcash,
+          ...(backup.settings.receivingMethods?.jazzcash ?? {}),
+        },
+        raast: {
+          ...createDefaultReceivingMethods().raast,
+          ...(backup.settings.receivingMethods?.raast ?? {}),
+        },
+        bank: {
+          ...createDefaultReceivingMethods().bank,
+          ...(backup.settings.receivingMethods?.bank ?? {}),
+        },
       },
+      setupComplete: true,
+    };
+    const nextArchives = Array.isArray(backup.monthlyArchives)
+      ? backup.monthlyArchives
+      : monthlyArchives;
+
+    setData((prev) => ({
+      settings: nextSettings,
       customers: backup.customers,
-      monthlyArchives: Array.isArray(backup.monthlyArchives)
-        ? backup.monthlyArchives
-        : prev.monthlyArchives ?? [],
+      monthlyArchives: nextArchives,
       activityLog: appendActivityLog(
         Array.isArray(backup.activityLog) ? backup.activityLog : prev.activityLog,
         createActivityEntry(
@@ -946,12 +967,21 @@ export default function App() {
         )
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(
+        Promise.all([
+          syncWorkspaceSettings(workspaceSession.workspaceId, nextSettings),
+          syncReplaceAllCustomers(workspaceSession.workspaceId, existingUids, backup.customers),
+        ])
+      );
+    }
     setFilters(DEFAULT_FILTERS);
     showToast(`Restored backup (${backup.customers.length} rows).`);
     setActiveTab('overview');
   };
 
   const handleCloseMonth = (options: CloseMonthOptions) => {
+    if (isReadOnly) return;
     const nowIso = new Date().toISOString();
     const archiveSuffix = alreadyArchivedThisCycle
       ? Math.random().toString(36).slice(2, 6)
@@ -980,12 +1010,16 @@ export default function App() {
       ? Math.max(0, archive.closingBalance)
       : data.settings.openingBalance;
 
+    const nextSettings: AppSettings = {
+      ...data.settings,
+      openingBalance: nextOpeningBalance,
+    };
+
+    const existingUids = data.customers.map((c) => c.uid);
+
     setData((prev) => ({
       ...prev,
-      settings: {
-        ...prev.settings,
-        openingBalance: nextOpeningBalance,
-      },
+      settings: nextSettings,
       customers: nextCustomers,
       monthlyArchives: [archive, ...(prev.monthlyArchives ?? [])],
       activityLog: withActivity(
@@ -996,12 +1030,23 @@ export default function App() {
       ),
     }));
 
+    if (workspaceSession) {
+      runCloudTask(
+        Promise.all([
+          syncArchiveAdd(workspaceSession.workspaceId, archive),
+          syncWorkspaceSettings(workspaceSession.workspaceId, nextSettings),
+          syncReplaceAllCustomers(workspaceSession.workspaceId, existingUids, nextCustomers),
+        ])
+      );
+    }
+
     setCloseMonthOpen(false);
     setActiveTab('months');
     showToast(`Saved ${archive.label} archive & started next month.`);
   };
 
   const handleDeleteArchive = (archiveId: string) => {
+    if (isReadOnly) return;
     const target = monthlyArchives.find((a) => a.id === archiveId);
     setData((prev) => ({
       ...prev,
@@ -1015,13 +1060,19 @@ export default function App() {
           )
         : prev.activityLog,
     }));
+    if (workspaceSession && workspaceSession.role === 'owner') {
+      runCloudTask(syncArchiveDelete(workspaceSession.workspaceId, archiveId));
+    }
     showToast(target ? `Deleted ${target.label} archive.` : 'Archive deleted.');
   };
 
   const handleLoadDemoData = () => {
+    if (isReadOnly) return;
+    const existingUids = data.customers.map((c) => c.uid);
+    const seed = createSeedCustomers(data.settings.partners.map((p) => p.name));
     setData((prev) => ({
       ...prev,
-      customers: createSeedCustomers(prev.settings.partners.map((p) => p.name)),
+      customers: seed,
       activityLog: withActivity(
         prev,
         'import_data',
@@ -1029,10 +1080,15 @@ export default function App() {
         'Loaded 8 sample customer connections'
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(syncReplaceAllCustomers(workspaceSession.workspaceId, existingUids, seed));
+    }
     showToast('Loaded sample customer records.');
   };
 
   const handleClearAllCustomers = () => {
+    if (isReadOnly) return;
+    const existingUids = data.customers.map((c) => c.uid);
     setData((prev) => ({
       ...prev,
       customers: [],
@@ -1043,44 +1099,61 @@ export default function App() {
         `Cleared ${prev.customers.length} customer records`
       ),
     }));
+    if (workspaceSession) {
+      runCloudTask(syncReplaceAllCustomers(workspaceSession.workspaceId, existingUids, []));
+    }
     showToast('Cleared all customer records.');
   };
 
-  // First-time setup wizard
+  // Loading state while checking auth / resolving workspace
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center">
+        <Loader2 className="w-7 h-7 animate-spin text-slate-900 mb-3" />
+        <p className="text-sm font-medium text-slate-700">Loading Easy Business...</p>
+      </div>
+    );
+  }
+
+  // First open / logged-out Auth Screen (Email Login + Sign Up + Offline Fallback)
+  if ((!authUser && !offlineBypass) || showAuthModal) {
+    return (
+      <AuthScreen
+        onContinueOffline={handleContinueOffline}
+        existingCustomerCount={data.customers.length}
+      />
+    );
+  }
+
+  // Optional First-Time Setup Wizard
   if (!data.settings.setupComplete || forceSetupWizard) {
     return (
       <SetupWizard
-        initialBusinessName={data.settings.businessName}
+        initialBusinessName={data.settings.businessName || 'Easy Business'}
         initialMode={data.settings.mode}
         initialPartners={data.settings.partners}
         initialOpeningBalance={data.settings.openingBalance}
-        isGoogleSigningIn={isGoogleSigningIn}
-        onGoogleSignIn={handleGoogleSignIn}
         onComplete={handleCompleteSetup}
       />
     );
   }
 
-  const googleSyncCardNode = (
-    <GoogleSyncCard
-      user={googleUser}
-      settings={data.settings}
-      isSigningIn={isGoogleSigningIn}
-      isSyncing={isSyncing}
-      syncError={syncError}
-      availableSharedFiles={availableSharedFiles}
-      availableOwnedFiles={availableOwnedFiles}
-      onSignIn={handleGoogleSignIn}
-      onSignOut={handleGoogleSignOut}
-      onCreatePrimaryFile={handleCreatePrimaryFile}
-      onConnectExistingFile={handleConnectExistingFile}
-      onPushToDrive={handlePushToDrive}
-      onPullFromDrive={handlePullFromDrive}
-      onRefreshFileList={() => refreshAccessibleFiles()}
-      onAddPartnerAccess={handleAddPartnerAccess}
-      onRemovePartnerAccess={handleRemovePartnerAccess}
-      onDisconnectFile={handleDisconnectFile}
-      onToast={showToast}
+  const displayBrandName = data.settings.businessName.trim() || 'Easy Business';
+
+  const teamWorkspaceNode = (
+    <TeamWorkspaceSection
+      session={workspaceSession}
+      syncStatus={syncStatus}
+      syncMessage={syncMessage}
+      members={workspaceMembers}
+      localCustomerCount={data.customers.length}
+      cloudCustomerCount={hasLoadedCloudCustomers ? cloudCustomerCount : data.customers.length}
+      onOpenAuth={() => setShowAuthModal(true)}
+      onSignOut={() => void handleSignOut()}
+      onInvitePartner={handleInvitePartner}
+      onUpdateMemberRole={handleUpdateMemberRole}
+      onRemoveMember={handleRemoveMember}
+      onMigrateLocalToCloud={handleMigrateLocalToCloud}
     />
   );
 
@@ -1094,10 +1167,10 @@ export default function App() {
           className="text-left px-2 mb-6 cursor-pointer"
         >
           <span className="block text-lg font-semibold tracking-tight text-slate-900 truncate">
-            {data.settings.businessName}
+            {displayBrandName}
           </span>
           <span className="block text-xs text-slate-500 mt-0.5">
-            {data.settings.mode === 'partnership' ? 'Partnership' : 'Solo Mode'}
+            Easy Business · {data.settings.mode === 'partnership' ? 'Partnership' : 'Solo'}
           </span>
         </button>
 
@@ -1133,36 +1206,50 @@ export default function App() {
           className="mt-3 pt-4 border-t border-slate-100 px-2 text-left cursor-pointer group"
         >
           <p className="text-[11px] font-medium text-slate-600 truncate group-hover:text-slate-900">
-            {googleUser
-              ? data.settings.syncMeta?.driveFileId
-                ? `Drive synced · ${currentActor.name}`
-                : `Google: ${currentActor.name}`
-              : `Local · ${currentActor.name}`}
+            {workspaceSession
+              ? `${syncStatus === 'synced' ? 'Synced' : 'Cloud'} · ${currentActor.name}`
+              : `Offline · ${currentActor.name}`}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            {googleUser ? 'Manage Drive sync' : 'Tap to connect Google'}
+            {workspaceSession
+              ? workspaceSession.isSharedWorkspace
+                ? `Shared (${workspaceSession.role})`
+                : 'Manage team & sync'
+              : 'Tap to sign in'}
           </p>
         </button>
       </aside>
 
-      {/* Mobile Top Bar (h-14 = 56px) */}
-      <header className="md:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-3">
-        <span className="text-base font-semibold tracking-tight text-slate-900 truncate whitespace-nowrap">
-          {data.settings.businessName}
-        </span>
-        <button
-          type="button"
-          onClick={handleOpenAddCustomer}
-          className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Add
-        </button>
+      {/* Mobile Top Bar with Android edge-to-edge safe-area top inset */}
+      <header className="md:hidden sticky top-0 z-30 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="h-14 px-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-base font-semibold tracking-tight text-slate-900 truncate whitespace-nowrap">
+              {displayBrandName}
+            </span>
+          </div>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleOpenAddCustomer}
+              className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add
+            </button>
+          )}
+        </div>
       </header>
 
-      {/* Main Content Area */}
+      {/* Main Content Area with Android safe-area bottom clearance */}
       <main className="flex-1 md:pl-60 min-w-0">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:py-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-main-safe md:py-8">
+          {isReadOnly && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs font-medium text-sky-800">
+              You are viewing a shared workspace in read-only mode.
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <DashboardView
               summary={summary}
@@ -1202,11 +1289,13 @@ export default function App() {
               totalCount={data.customers.length}
               settings={data.settings}
               filters={filters}
+              readOnly={isReadOnly}
               onFiltersChange={setFilters}
               onResetFilters={() => setFilters(DEFAULT_FILTERS)}
               onOpenAdd={handleOpenAddCustomer}
               onEditCustomer={handleEditCustomer}
               onMarkPaid={handleRequestMarkPaid}
+              onGeneratePdf={handleOpenBill}
             />
           )}
 
@@ -1227,7 +1316,7 @@ export default function App() {
               entries={data.activityLog}
               settings={data.settings}
               currentActor={currentActor}
-              isGoogleSignedIn={Boolean(googleUser)}
+              isGoogleSignedIn={Boolean(workspaceSession)}
               onChangeLocalActor={(name) => {
                 handleUpdateSettings({ ...data.settings, activeLocalActor: name });
                 showToast(`Acting as ${name}.`);
@@ -1248,7 +1337,8 @@ export default function App() {
             <SettingsView
               settings={data.settings}
               customerCount={data.customers.length}
-              googleSyncSection={googleSyncCardNode}
+              teamWorkspaceSection={teamWorkspaceNode}
+              readOnly={isReadOnly}
               onUpdateSettings={handleUpdateSettings}
               onLoadDemoData={handleLoadDemoData}
               onClearAllCustomers={handleClearAllCustomers}
@@ -1260,10 +1350,10 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom Tab Bar (5 single-word tabs, h-16 = 64px; total sticky 120px = 14.2% <= 15% cap) */}
+      {/* Mobile Fixed Bottom Tab Bar with Android system nav safe-area padding */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 h-16 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 min-h-[4rem] pt-1.5 pb-safe-nav"
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
@@ -1291,6 +1381,7 @@ export default function App() {
         open={formOpen}
         customer={editingCustomer}
         settings={data.settings}
+        readOnly={isReadOnly}
         onClose={() => {
           setFormOpen(false);
           setEditingCustomer(null);
@@ -1298,6 +1389,15 @@ export default function App() {
         onSave={handleSaveCustomer}
         onDelete={handleDeleteCustomer}
         onRequestMarkPaid={handleRequestMarkPaid}
+        onGeneratePdf={handleOpenBill}
+      />
+
+      <BillShareModal
+        customer={billTarget}
+        settings={data.settings}
+        cycle={currentCycle}
+        onClose={() => setBillTarget(null)}
+        onToast={showToast}
       />
 
       <MarkPaidModal
@@ -1322,12 +1422,22 @@ export default function App() {
         onConfirm={handleCloseMonth}
       />
 
+      <ConfirmDialog
+        open={exitDialogOpen}
+        title="Kya aap app band karna chahte hain?"
+        description="App band karne ke liye Yes dabayein, ya wapas Home screen par rehne ke liye Cancel."
+        confirmLabel="Yes"
+        cancelLabel="Cancel"
+        onCancel={() => setExitDialogOpen(false)}
+        onConfirm={handleConfirmExit}
+      />
+
       {/* Toast Feedback */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg whitespace-nowrap"
+          className="fixed top-[calc(4.25rem+env(safe-area-inset-top,0px))] md:top-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg whitespace-nowrap pointer-events-none"
         >
           {toast}
         </div>

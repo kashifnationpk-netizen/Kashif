@@ -191,6 +191,7 @@ export function prepareNextMonthCustomers(
       ...c,
       paid: 0,
       pending: options.carryForwardPending ? c.pending : 0,
+      method: '',
       topUp: 0,
       type: c.type === 'Free' ? 'Free' : 'Regular',
       dateTime: '',

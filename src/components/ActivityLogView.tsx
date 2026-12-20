@@ -185,13 +185,13 @@ export function ActivityLogView({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <div className="grid grid-cols-5 sm:flex sm:items-center gap-0.5 sm:gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
             {CATEGORY_TABS.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setCategory(tab.id)}
-                className={`min-h-[36px] px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap text-center transition-colors cursor-pointer ${
+                className={`shrink-0 min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap text-center transition-colors cursor-pointer ${
                   category === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
